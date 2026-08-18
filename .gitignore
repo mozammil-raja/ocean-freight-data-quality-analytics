@@ -1,0 +1,22 @@
+.plan/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches and Virtual Environments
+.env
+.venv/
+env/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Data & Database files (preserve directory structure via .gitkeep if needed)
+data/raw/*.csv
+data/raw/*.json
+data/interim/*.parquet
+data/processed/*.db
+data/processed/*.duckdb
+data/processed/*.sqlite
