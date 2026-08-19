@@ -1,44 +1,59 @@
 """
 Global Configuration & Settings for Ocean Freight Data Quality & Analytics Pipeline.
+Supports live environment variable loading (.env) with robust defaults.
 """
 
+import os
 from pathlib import Path
+
+# Try loading .env if python-dotenv is installed
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 
 # Base Paths
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = PROJECT_ROOT / "data"
-RAW_DATA_DIR = DATA_DIR / "raw"
-INTERIM_DATA_DIR = DATA_DIR / "interim"
-PROCESSED_DATA_DIR = DATA_DIR / "processed"
+DATA_DIR = Path(os.getenv("DATA_DIR", PROJECT_ROOT / "data"))
+RAW_DATA_DIR = Path(os.getenv("RAW_DATA_DIR", DATA_DIR / "raw"))
+INTERIM_DATA_DIR = Path(os.getenv("INTERIM_DATA_DIR", DATA_DIR / "interim"))
+PROCESSED_DATA_DIR = Path(os.getenv("PROCESSED_DATA_DIR", DATA_DIR / "processed"))
 DOCS_DIR = PROJECT_ROOT / "docs"
 
 # Database Configuration
-DB_PATH = PROCESSED_DATA_DIR / "shipment_analytics.db"
+DB_PATH = Path(os.getenv("DB_PATH", PROCESSED_DATA_DIR / "shipment_analytics.db"))
 
 # Ingestion Configuration: IMF PortWatch ArcGIS REST API FeatureServers
-PORTWATCH_DAILY_PORTS_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "Daily_Ports_Data/FeatureServer/0/query"
+PORTWATCH_DAILY_PORTS_URL = os.getenv(
+    "PORTWATCH_DAILY_PORTS_URL",
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/Daily_Ports_Data/FeatureServer/0/query"
 )
 
-PORTWATCH_DAILY_CHOKEPOINTS_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "Daily_Chokepoints_Data/FeatureServer/0/query"
+PORTWATCH_DAILY_CHOKEPOINTS_URL = os.getenv(
+    "PORTWATCH_DAILY_CHOKEPOINTS_URL",
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query"
 )
 
-PORTWATCH_PORTS_DB_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "PortWatch_ports_database/FeatureServer/0/query"
+PORTWATCH_PORTS_DB_URL = os.getenv(
+    "PORTWATCH_PORTS_DB_URL",
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/PortWatch_ports_database/FeatureServer/0/query"
 )
 
-PORTWATCH_CHOKEPOINTS_DB_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "PortWatch_chokepoints_database/FeatureServer/0/query"
+PORTWATCH_CHOKEPOINTS_DB_URL = os.getenv(
+    "PORTWATCH_CHOKEPOINTS_DB_URL",
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/PortWatch_chokepoints_database/FeatureServer/0/query"
 )
 
-PORTWATCH_DISRUPTIONS_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "portwatch_disruptions_database/FeatureServer/0/query"
+PORTWATCH_DISRUPTIONS_URL = os.getenv(
+    "PORTWATCH_DISRUPTIONS_URL",
+    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/portwatch_disruptions_database/FeatureServer/0/query"
+)
+
+# Global Disaster Alert and Coordination System (GDACS) API Endpoint
+GDACS_EVENTS_API_URL = os.getenv(
+    "GDACS_EVENTS_API_URL",
+    "https://www.gdacs.org/gdacsapi/api/events/geteventlist/MET"
 )
 
 # Raw Data Artifacts
@@ -47,10 +62,11 @@ CHOKEPOINTS_DAILY_CSV = RAW_DATA_DIR / "portwatch_chokepoints.csv"
 PORTS_META_CSV = RAW_DATA_DIR / "portwatch_ports_meta.csv"
 CHOKEPOINTS_META_CSV = RAW_DATA_DIR / "portwatch_chokepoints_meta.csv"
 DISRUPTIONS_CSV = RAW_DATA_DIR / "portwatch_disruptions_full.csv"
+GDACS_EVENTS_CSV = RAW_DATA_DIR / "gdacs_events_raw.csv"
 
 # Ingestion Parameters & Filters
-DEFAULT_START_DATE = "2022-01-01"
-DEFAULT_END_DATE = "2024-12-31"
+DEFAULT_START_DATE = os.getenv("DEFAULT_START_DATE", "2022-01-01")
+DEFAULT_END_DATE = os.getenv("DEFAULT_END_DATE", "2024-12-31")
 
 # Target Strategic Corridor Countries (ISO3 codes)
 TARGET_ISO3_COUNTRIES = [
@@ -99,18 +115,18 @@ TARGET_CHOKEPOINTS = [
     {"chokepoint_id": "chokepoint6", "name": "Cape of Good Hope"},
 ]
 
-# Data Quality Thresholds
+# Data Quality & Anomaly Thresholds
 DQ_SETTINGS = {
-    "zscore_threshold": 2.5,
-    "iqr_multiplier": 1.5,
-    "rolling_window_days_short": 7,
-    "rolling_window_days_long": 30,
+    "zscore_threshold": float(os.getenv("ZSCORE_THRESHOLD", "2.5")),
+    "iqr_multiplier": float(os.getenv("IQR_MULTIPLIER", "1.5")),
+    "rolling_window_days_short": int(os.getenv("ROLLING_WINDOW_SHORT", "7")),
+    "rolling_window_days_long": int(os.getenv("ROLLING_WINDOW_LONG", "30")),
     "min_valid_portcalls": 0,
     "max_consecutive_missing_days_alert": 3,
 }
 
 # API Fetch Settings
-API_BATCH_SIZE = 2000
-API_MAX_RETRIES = 3
-API_BACKOFF_FACTOR = 2
-API_TIMEOUT_SECONDS = 30
+API_BATCH_SIZE = int(os.getenv("API_BATCH_SIZE", "2000"))
+API_MAX_RETRIES = int(os.getenv("API_MAX_RETRIES", "3"))
+API_BACKOFF_FACTOR = float(os.getenv("API_BACKOFF_FACTOR", "2"))
+API_TIMEOUT_SECONDS = int(os.getenv("API_TIMEOUT_SECONDS", "30"))

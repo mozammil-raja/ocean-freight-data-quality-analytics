@@ -4,6 +4,7 @@ Enforces type constraints, foreign key linkage, date integrity, and metric range
 """
 
 import logging
+from pathlib import Path
 from typing import Dict, List, Tuple
 import pandas as pd
 import numpy as np
@@ -49,6 +50,7 @@ class SchemaValidator:
                 "issue_type": "MISSING_COLUMNS",
                 "details": f"Missing required columns: {missing_cols}",
                 "affected_count": len(missing_cols),
+                "record_count": len(missing_cols)
             })
 
         # 2. Check for null values in primary keys (date, portid)
@@ -62,6 +64,7 @@ class SchemaValidator:
                         "issue_type": "NULL_KEY",
                         "details": f"Column '{pk_col}' has {null_count} null values.",
                         "affected_count": null_count,
+                        "record_count": null_count
                     })
 
         # 3. Check date parsing & format (ISO-8601 YYYY-MM-DD)
@@ -75,6 +78,7 @@ class SchemaValidator:
                     "issue_type": "INVALID_DATE_FORMAT",
                     "details": f"Found {invalid_dates} unparseable date values.",
                     "affected_count": invalid_dates,
+                    "record_count": invalid_dates
                 })
 
         # 4. Check ISO3 country code format
@@ -88,6 +92,7 @@ class SchemaValidator:
                     "issue_type": "INVALID_ISO3",
                     "details": f"Found {invalid_iso_count} rows with invalid ISO3 length.",
                     "affected_count": invalid_iso_count,
+                    "record_count": invalid_iso_count
                 })
 
         # 5. Non-negative value assertion on vessel counts and volumes
@@ -101,6 +106,7 @@ class SchemaValidator:
                         "issue_type": "NEGATIVE_VALUES",
                         "details": f"Column '{col}' has {neg_count} negative entries.",
                         "affected_count": neg_count,
+                        "record_count": neg_count
                     })
 
         # 6. Foreign key linkage vs master port index
@@ -114,18 +120,37 @@ class SchemaValidator:
                     "issue_type": "UNMATCHED_PORT_ID",
                     "details": f"Found {len(unmatched_ports)} port IDs not present in master ports index.",
                     "affected_count": len(unmatched_ports),
+                    "record_count": len(unmatched_ports)
                 })
 
         is_valid = len([i for i in issues if i["severity"] == "CRITICAL"]) == 0
         return is_valid, issues
 
+    def validate_all_raw_files(self, raw_data_dir: Path) -> List[Dict]:
+        """Validate all raw CSV files in the target data directory."""
+        all_issues = []
+        ports_path = raw_data_dir / "portwatch_daily.csv"
+        meta_path = raw_data_dir / "portwatch_ports_meta.csv"
+
+        if meta_path.exists() and not self.valid_port_ids:
+            df_m = pd.read_csv(meta_path)
+            if "portid" in df_m.columns:
+                self.valid_port_ids = set(df_m["portid"].dropna().unique())
+
+        if ports_path.exists():
+            df_p = pd.read_csv(ports_path)
+            _, issues = self.validate_schema(df_p)
+            all_issues.extend(issues)
+
+        return all_issues
+
 
 if __name__ == "__main__":
     import os
-    ports_path = "data/raw/portwatch_daily.csv"
-    meta_path = "data/raw/portwatch_ports_meta.csv"
+    ports_path = Path("data/raw/portwatch_daily.csv")
+    meta_path = Path("data/raw/portwatch_ports_meta.csv")
 
-    if os.path.exists(ports_path) and os.path.exists(meta_path):
+    if ports_path.exists() and meta_path.exists():
         df_p = pd.read_csv(ports_path)
         df_m = pd.read_csv(meta_path)
         validator = SchemaValidator(df_m)

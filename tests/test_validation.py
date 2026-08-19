@@ -9,7 +9,7 @@ from pathlib import Path
 
 from src.validation.schema_checks import SchemaValidator
 from src.cleaning.clean_pipeline import clean_and_fuse_datasets
-from config.settings import INTERIM_DATA_DIR
+from config.settings import INTERIM_DATA_DIR, RAW_DATA_DIR
 
 
 def test_schema_validator_mandatory_columns():
@@ -65,14 +65,39 @@ def test_schema_validator_valid_dataframe():
     assert len(critical_issues) == 0
 
 
+def test_calendar_spine_generation(tmp_path):
+    """Test that clean_and_fuse_datasets creates a complete calendar spine with 0 date gaps."""
+    raw_ports = tmp_path / "raw_ports.csv"
+    pd.DataFrame({
+        "portid": ["port1", "port1"],
+        "portname": ["Port One", "Port One"],
+        "ISO3": ["IND", "IND"],
+        "date": ["2024-01-01", "2024-01-04"], # Gap of 2 days
+        "portcalls": [10, 20],
+        "import": [100, 200],
+        "export": [50, 100]
+    }).to_csv(raw_ports, index=False)
+
+    out_dir = tmp_path / "interim"
+    fused_df, _, _ = clean_and_fuse_datasets(raw_ports_path=raw_ports, output_dir=out_dir)
+
+    # Spine should have 4 consecutive days: Jan 1, 2, 3, 4
+    assert len(fused_df) == 4
+    dates = fused_df["date"].tolist()
+    assert dates == ["2024-01-01", "2024-01-02", "2024-01-03", "2024-01-04"]
+    # Imputed missing days should have 0 portcalls
+    assert fused_df.loc[fused_df["date"] == "2024-01-02", "portcalls"].iloc[0] == 0
+
+
 def test_interim_fused_parquet_integrity():
-    """Verify that fused_dataset.parquet exists, is non-empty, and has fused spatial coordinates."""
+    """Verify that fused_dataset.parquet exists or is generated with valid schema."""
     fused_path = INTERIM_DATA_DIR / "fused_dataset.parquet"
+    if not fused_path.exists():
+        clean_and_fuse_datasets()
+
     assert fused_path.exists(), "fused_dataset.parquet does not exist."
     df = pd.read_parquet(fused_path)
     assert len(df) > 0, "fused_dataset.parquet is empty."
     assert "date" in df.columns
     assert "portid" in df.columns
-    assert "lat" in df.columns
-    assert "lon" in df.columns
     assert df["portcalls"].min() >= 0

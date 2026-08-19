@@ -73,7 +73,7 @@ def fetch_portwatch_daily_ports(
 
     all_records = []
     offset = 0
-    batch_size = 2000
+    batch_size = API_BATCH_SIZE
 
     while True:
         logger.info(f"Fetching ports batch offset {offset}...")
@@ -96,7 +96,7 @@ def fetch_portwatch_daily_ports(
 
         logger.info(f"Fetched {len(features)} records. Total: {len(all_records)}")
 
-        if len(features) < 1000 and not payload.get("exceededTransferLimit", False):
+        if len(features) < batch_size and not payload.get("exceededTransferLimit", False):
             break
 
         offset += len(features)
@@ -107,7 +107,6 @@ def fetch_portwatch_daily_ports(
         df = pd.DataFrame()
     else:
         df = pd.DataFrame(all_records)
-        # Parse date if timestamp in milliseconds
         if "date" in df.columns:
             sample_val = df["date"].dropna().iloc[0] if not df["date"].dropna().empty else None
             if isinstance(sample_val, (int, float)) and sample_val > 10000000000:
@@ -136,7 +135,7 @@ def fetch_portwatch_daily_chokepoints(
 
     all_records = []
     offset = 0
-    batch_size = 2000
+    batch_size = API_BATCH_SIZE
 
     while True:
         logger.info(f"Fetching chokepoints batch offset {offset}...")
@@ -158,7 +157,7 @@ def fetch_portwatch_daily_chokepoints(
 
         logger.info(f"Fetched {len(features)} chokepoint records. Total: {len(all_records)}")
 
-        if len(features) < 1000 and not payload.get("exceededTransferLimit", False):
+        if len(features) < batch_size and not payload.get("exceededTransferLimit", False):
             break
 
         offset += len(features)

@@ -1,5 +1,5 @@
 # Data Quality & QA Validation Audit Report
-**Generated Date**: 2026-08-19 01:33:31  
+**Generated Date**: 2026-08-19 13:25:03  
 **Target Ingestion**: `data/raw/portwatch_daily.csv`  
 **Evaluation Engine**: Ocean Freight Automated QA Layer  
 
@@ -15,7 +15,7 @@
 | **Schema & Type Integrity** | **PASSED** | Validated |
 | **Composite Key Collisions** | **0 rows** | Cleaned |
 | **Time-Series Missing Gaps** | **0 gaps (0 days)** | Audited |
-| **Statistical Outliers Flagged** | **664 events** | Classified |
+| **Statistical Outliers Flagged** | **1190 events** | Classified |
 
 ---
 
@@ -25,8 +25,9 @@
 | :--- | :--- | :--- |
 | **CRITICAL** | 0 | Blocking schema violations or corrupt primary keys |
 | **HIGH** | 0 | Duplicates, large time gaps, verified physical disruptions |
-| **MEDIUM** | 12 | Isolated sensor dropouts / zero-call noise |
-| **LOW** | 652 | Minor baseline variance / unclassified shifts |
+| **WARNING** | 0 | Unmatched foreign keys or non-standard ISO3 codes |
+| **MEDIUM** | 47 | Isolated sensor dropouts / zero-call noise |
+| **LOW** | 1143 | Minor baseline variance / unclassified shifts |
 
 ---
 
@@ -34,12 +35,12 @@
 
 | Issue / Anomaly Classification | Occurrences |
 | :--- | :--- |
-| `UNEXPLAINED_ACTIVITY_ANOMALY` | **652** |
-| `UPSTREAM_SENSOR_OUTAGE` | **12** |
+| `UNEXPLAINED_ACTIVITY_ANOMALY` | **1,143** |
+| `UPSTREAM_SENSOR_OUTAGE` | **47** |
 
 ---
 
 ## 4. Remediation & Action Plan
 1. **Deduplication**: Applied first-occurrence deduplication on composite key `(portid, date)` during interim Parquet creation.
 2. **Missing Date Imputation**: Flagged missing dates in audit log and generated complete calendar spine to avoid miscalculated rolling baselines.
-3. **Outlier Separation**: Disruption events successfully tagged against GDACS/PortWatch crisis logs to preserve true operational disruptions while flagging sensor zero-drop noise.
+3. **Outlier Separation**: Disruption events tagged strictly via tokenized port and country matching against disaster registries to preserve true operational disruptions while separating sensor zero-drop noise.

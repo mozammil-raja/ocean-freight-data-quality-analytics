@@ -1,6 +1,6 @@
 -- ====================================================================
 -- CHOKEPOINT TRANSIT IMPACT & BOTTLENECK QUERY
--- Tracks daily transit volumes, 30-day rolling baselines,
+-- Tracks daily transit volumes, 30-day rolling baselines (prior period),
 -- and percentage deviations across global maritime chokepoints.
 -- ====================================================================
 
@@ -16,7 +16,7 @@ WITH chokepoint_rolling AS (
         AVG(c.transit_total) OVER (
             PARTITION BY c.chokepoint_id 
             ORDER BY c.activity_date 
-            ROWS BETWEEN 29 PRECEDING AND CURRENT ROW
+            ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING
         ) AS transit_ma_30d,
         LAG(c.transit_total, 365) OVER (
             PARTITION BY c.chokepoint_id 
@@ -32,7 +32,7 @@ SELECT
     transit_tanker,
     transit_dry_bulk,
     transit_total,
-    ROUND(transit_ma_30d, 1) AS transit_ma_30d,
+    ROUND(COALESCE(transit_ma_30d, transit_total), 1) AS transit_ma_30d,
     ROUND(
         CASE 
             WHEN transit_ma_30d > 0 THEN ((transit_total - transit_ma_30d) / transit_ma_30d) * 100.0 

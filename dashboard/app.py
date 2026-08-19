@@ -1,9 +1,10 @@
 """
-Maritime Pulse — Port & Chokepoint Intelligence Platform (Hybrid Operations Console).
+Ocean Freight Data Quality & Port Congestion Analytics — Hybrid Telemetry & Operations Console.
+Enterprise-grade Streamlit application powered by DuckDB, Plotly, and Mapbox.
 
-An enterprise-grade, high-density operations console for Ocean Freight Data Quality & Analytics.
-Combines Bloomberg/Palantir terminal aesthetics with high-resolution geospatial radar,
-rolling window confidence bands, multi-chokepoint rerouting analytics, and an in-memory DuckDB SQL Studio.
+Combines Palantir/Bloomberg operations console density with nautical chart-plotter telemetry tokens,
+high-resolution vector cartography, ±2σ statistical confidence bands, multi-chokepoint trade rerouting,
+live DQ audit observability, and an in-memory DuckDB SQL Studio.
 """
 
 import sys
@@ -19,233 +20,372 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
 import streamlit as st
 
 from config.settings import DB_PATH
 from src.analytics.run_queries import AnalyticsQueryRunner
 from src.analytics.anomaly_detection import AnomalyDetectionEngine
 
+# ======================================================================
+# DESIGN TOKENS & PALETTE
+# Modeled on AIS chart-plotter scopes & Palantir terminal interfaces.
+# ======================================================================
+BG_DEEP = "#08141D"        # Deep ocean scope background
+BG_PANEL = "#0D1E29"       # Primary panel surface
+BG_PANEL_ALT = "#122836"   # Secondary panel tone
+LINE_GRID = "#1B3B4E"      # Gridlines, borders, chart rules
+TEXT_PRIMARY = "#E8EEF0"   # Chart paper white
+TEXT_MUTED = "#7398A8"     # Muted slate-teal
+
+SIGNAL_GREEN = "#3FA796"   # NORMAL — steady AIS telemetry
+SIGNAL_AMBER = "#E8A33D"   # CONGESTION_SURGE — buoy amber, caution (Z > 2.5)
+SIGNAL_VIOLET = "#8B7FD1"  # SENSOR_OUTAGE — transponder dropout
+DUSTY_ROSE = "#C97064"     # UNEXPLAINED_DROP — unverified anomaly
+SIGNAL_RED = "#D9534F"     # VERIFIED_DISRUPTION — crisis / distress red
+SIGNAL_CYAN = "#5CC8FF"    # Accent / Chokepoints / Links
+
+ANOMALY_COLOR_MAP = {
+    "NORMAL": SIGNAL_GREEN,
+    "CONGESTION_SURGE": SIGNAL_AMBER,
+    "SENSOR_OUTAGE": SIGNAL_VIOLET,
+    "UNEXPLAINED_DROP": DUSTY_ROSE,
+    "VERIFIED_DISRUPTION": SIGNAL_RED,
+}
+
+MONO_FONT = "'IBM Plex Mono', 'JetBrains Mono', ui-monospace, monospace"
+SANS_FONT = "'IBM Plex Sans', 'Plus Jakarta Sans', -apple-system, sans-serif"
+
+# Register unified Plotly console template
+pio.templates["ocean_console"] = go.layout.Template(
+    layout=go.Layout(
+        paper_bgcolor=BG_PANEL,
+        plot_bgcolor=BG_PANEL,
+        font=dict(family=MONO_FONT, color=TEXT_PRIMARY, size=11),
+        title=dict(font=dict(family=MONO_FONT, color=TEXT_PRIMARY, size=14)),
+        colorway=[SIGNAL_CYAN, SIGNAL_GREEN, SIGNAL_AMBER, SIGNAL_VIOLET, SIGNAL_RED, DUSTY_ROSE],
+        xaxis=dict(gridcolor=LINE_GRID, zerolinecolor=LINE_GRID, linecolor=LINE_GRID, tickfont=dict(color=TEXT_MUTED, size=10)),
+        yaxis=dict(gridcolor=LINE_GRID, zerolinecolor=LINE_GRID, linecolor=LINE_GRID, tickfont=dict(color=TEXT_MUTED, size=10)),
+        legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color=TEXT_MUTED, size=10)),
+        hoverlabel=dict(bgcolor=BG_PANEL_ALT, font=dict(family=MONO_FONT, color=TEXT_PRIMARY, size=11)),
+    )
+)
+
 # -----------------------------------------------------------------------------
 # PAGE CONFIGURATION
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Maritime Pulse | Operations Console",
+    page_title="Ocean Freight Intelligence | Telemetry Console",
     page_icon="⚓",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="expanded"
 )
 
 # -----------------------------------------------------------------------------
-# CUSTOM CSS: PALANTIR / BLOOMBERG OPERATIONS CONSOLE THEME
+# CUSTOM CSS: HIGH-DENSITY MARITIME TELEMETRY CONSOLE
 # -----------------------------------------------------------------------------
-st.markdown("""
+st.markdown(f"""
 <style>
-    :root {
-        --ink: #e7edf4;
-        --muted: #8190a3;
-        --line: #253244;
-        --panel: #111923;
-        --panel-2: #0d141d;
-        --accent: #5cc8ff;
-        --good: #52d273;
-        --warn: #f5b84b;
-        --bad: #ff6b6b;
-        --violet: #9b8cff;
-    }
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 
-    .stApp {
-        background: #090f16;
-        color: var(--ink);
-    }
+    html, body, [class*="css"] {{
+        font-family: {SANS_FONT};
+    }}
 
-    [data-testid="stHeader"] {
-        background: rgba(9,15,22,.96);
-    }
+    p, li, .stMarkdown, span {{
+        font-family: {SANS_FONT};
+    }}
 
-    [data-testid="stSidebar"] {
-        background: #0b121b;
-        border-right: 1px solid var(--line);
-    }
+    h1, h2, h3, h4, code, .stDataFrame, .stMetric, .mono {{
+        font-family: {MONO_FONT};
+    }}
 
-    [data-testid="stSidebar"] * {
-        color: #cdd7e3;
-    }
+    .stApp {{
+        background: {BG_DEEP};
+        color: {TEXT_PRIMARY};
+    }}
 
-    .block-container {
-        max-width: 1500px;
-        padding-top: 1.8rem;
+    [data-testid="stHeader"] {{
+        background: rgba(8, 20, 29, 0.95);
+    }}
+
+    [data-testid="stSidebar"] {{
+        background: {BG_PANEL};
+        border-right: 1px solid {LINE_GRID};
+    }}
+
+    [data-testid="stSidebar"] * {{
+        color: #C8D8E0;
+    }}
+
+    .block-container {{
+        max-width: 1540px;
+        padding-top: 1.6rem;
         padding-bottom: 2rem;
-    }
+    }}
 
-    .brand {
-        letter-spacing: .16em;
-        font-size: .72rem;
-        font-weight: 700;
-        color: var(--accent);
-        margin-bottom: .25rem;
-    }
-
-    .hero-title {
-        font-size: 2.2rem;
-        line-height: 1.1;
-        font-weight: 760;
-        letter-spacing: -.035em;
-        margin: 0;
-        color: #f5f8fb;
-    }
-
-    .hero-subtitle {
-        color: var(--muted);
-        font-size: .92rem;
-        margin-top: .45rem;
-        margin-bottom: 1.25rem;
-    }
-
-    .section-label {
-        color: #7e8da1;
-        font-size: .69rem;
-        font-weight: 750;
-        letter-spacing: .14em;
+    /* Console Masthead */
+    .console-masthead {{
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        border-bottom: 1px solid {LINE_GRID};
+        padding-bottom: 12px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+        gap: 10px;
+    }}
+    .console-eyebrow {{
+        font-family: {MONO_FONT};
+        font-size: 11.5px;
+        letter-spacing: 2px;
+        color: {SIGNAL_AMBER};
         text-transform: uppercase;
-        margin: 1.1rem 0 .45rem 0;
-    }
+    }}
+    .console-title {{
+        font-family: {MONO_FONT};
+        font-size: 22px;
+        font-weight: 700;
+        color: {TEXT_PRIMARY};
+        margin: 2px 0 0 0;
+        letter-spacing: -0.5px;
+    }}
+    .console-sub {{
+        color: {TEXT_MUTED};
+        font-size: 12.5px;
+        margin-top: 3px;
+    }}
 
-    .panel {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 1rem 1.1rem;
-    }
+    /* Section Eyebrow & Rule */
+    .section-eyebrow {{
+        font-family: {MONO_FONT};
+        font-size: 10.5px;
+        letter-spacing: 1.8px;
+        text-transform: uppercase;
+        color: {TEXT_MUTED};
+        margin: 14px 0 2px 0;
+    }}
+    .section-title {{
+        font-size: 16px;
+        font-weight: 600;
+        color: {TEXT_PRIMARY};
+        margin: 0 0 10px 0;
+        padding-bottom: 6px;
+        border-bottom: 1px solid {LINE_GRID};
+    }}
 
-    .terminal-card {
-        background: var(--panel-2);
-        border: 1px solid var(--line);
-        border-radius: 7px;
-        padding: .75rem .85rem;
-        min-height: 92px;
+    /* Readout Card */
+    .readout-card {{
+        background: {BG_PANEL};
+        border: 1px solid {LINE_GRID};
+        border-radius: 4px;
+        padding: 11px 13px;
+        height: 100%;
         transition: border-color 0.2s ease;
-    }
-    .terminal-card:hover {
-        border-color: var(--accent);
-    }
-
-    .terminal-label {
-        color: #7d8ca0;
+    }}
+    .readout-card:hover {{
+        border-color: {SIGNAL_CYAN};
+    }}
+    .readout-label {{
+        font-family: {MONO_FONT};
+        font-size: 10px;
+        letter-spacing: 1.4px;
         text-transform: uppercase;
-        letter-spacing: .11em;
-        font-size: .64rem;
-        font-weight: 700;
-    }
-
-    .terminal-value {
-        color: #f3f7fa;
-        font-size: 1.4rem;
-        font-weight: 750;
-        margin-top: .28rem;
-    }
-
-    .terminal-note {
-        color: #738297;
-        font-size: .7rem;
-        margin-top: .15rem;
-    }
-
-    .status-line {
+        color: {TEXT_MUTED};
         display: flex;
         align-items: center;
-        gap: .55rem;
-        color: #c9d4df;
-        font-size: .8rem;
-        margin: .4rem 0;
-    }
+        gap: 6px;
+        margin-bottom: 4px;
+    }}
+    .readout-value {{
+        font-family: {MONO_FONT};
+        font-size: 22px;
+        font-weight: 700;
+        color: {TEXT_PRIMARY};
+        line-height: 1.1;
+    }}
+    .readout-sub {{
+        font-size: 11px;
+        color: {TEXT_MUTED};
+        margin-top: 3px;
+    }}
 
-    .dot {
+    /* Status Dots */
+    .status-dot {{
         width: 7px;
         height: 7px;
         border-radius: 50%;
         display: inline-block;
-    }
+        flex-shrink: 0;
+    }}
+    .dot-green {{ background: {SIGNAL_GREEN}; box-shadow: 0 0 6px {SIGNAL_GREEN}; }}
+    .dot-amber {{ background: {SIGNAL_AMBER}; box-shadow: 0 0 6px {SIGNAL_AMBER}; }}
+    .dot-red {{ background: {SIGNAL_RED}; box-shadow: 0 0 6px {SIGNAL_RED}; }}
+    .dot-violet {{ background: {SIGNAL_VIOLET}; box-shadow: 0 0 6px {SIGNAL_VIOLET}; }}
+    .dot-cyan {{ background: {SIGNAL_CYAN}; box-shadow: 0 0 6px {SIGNAL_CYAN}; }}
+    .dot-neutral {{ background: {TEXT_MUTED}; }}
 
-    .dot-good { background: var(--good); box-shadow: 0 0 7px rgba(82,210,115,.45); }
-    .dot-warn { background: var(--warn); box-shadow: 0 0 7px rgba(245,184,75,.45); }
-    .dot-bad { background: var(--bad); box-shadow: 0 0 7px rgba(255,107,107,.45); }
-    .dot-info { background: var(--accent); box-shadow: 0 0 7px rgba(92,200,255,.45); }
-    .dot-purple { background: var(--violet); box-shadow: 0 0 7px rgba(155,140,255,.45); }
+    /* Nautical Chart Symbol Key */
+    .symbol-legend {{
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        background: {BG_PANEL};
+        border: 1px solid {LINE_GRID};
+        border-radius: 4px;
+        padding: 9px 12px;
+        margin-bottom: 12px;
+        font-family: {MONO_FONT};
+        font-size: 11px;
+        color: {TEXT_MUTED};
+    }}
+    .symbol-legend b {{ color: {TEXT_PRIMARY}; }}
 
-    .event-row {
+    /* Event & Status Rows */
+    .status-line {{
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: #CAD7DF;
+        font-size: 12px;
+        margin: 5px 0;
+        font-family: {MONO_FONT};
+    }}
+    .event-row {{
         display: grid;
-        grid-template-columns: 85px 1fr 80px;
-        gap: 10px;
-        border-top: 1px solid #202b39;
-        padding: .65rem 0;
-        font-size: .77rem;
-    }
+        grid-template-columns: 80px 1fr 75px;
+        gap: 8px;
+        border-top: 1px solid {LINE_GRID};
+        padding: 6px 0;
+        font-size: 12px;
+    }}
+    .event-time {{ color: {TEXT_MUTED}; font-family: {MONO_FONT}; }}
+    .event-name {{ color: {TEXT_PRIMARY}; font-weight: 500; }}
+    .event-type {{ text-align: right; color: {TEXT_MUTED}; font-family: {MONO_FONT}; }}
 
-    .event-time { color: #657489; }
-    .event-name { color: #dce5ee; font-weight: 500; }
-    .event-type { text-align: right; color: #8998aa; }
+    .panel-box {{
+        background: {BG_PANEL};
+        border: 1px solid {LINE_GRID};
+        border-radius: 4px;
+        padding: 12px 14px;
+        font-size: 12.5px;
+        line-height: 1.5;
+    }}
 
-    div[data-testid="stMetric"] {
-        background: transparent;
-        border: 0;
-        padding: .15rem 0;
-    }
+    /* Sidebar Status Console */
+    .sidebar-console {{
+        font-family: {MONO_FONT};
+        font-size: 11px;
+        color: {TEXT_MUTED};
+        letter-spacing: 0.8px;
+        border: 1px solid {LINE_GRID};
+        border-radius: 4px;
+        padding: 9px 11px;
+        margin-bottom: 14px;
+        line-height: 1.6;
+        background: {BG_PANEL_ALT};
+    }}
+    .sidebar-console .sc-title {{
+        color: {SIGNAL_AMBER};
+        font-weight: 700;
+        letter-spacing: 1.4px;
+        margin-bottom: 3px;
+    }}
 
-    div[data-testid="stMetricLabel"] {
-        color: #7f8da0;
-        font-size: .69rem;
-        text-transform: uppercase;
-        letter-spacing: .08em;
-    }
-
-    div[data-testid="stMetricValue"] {
-        color: #f2f6fa;
-        font-size: 1.4rem;
-    }
-
-    .stSelectbox label, .stDateInput label, .stMultiSelect label, .stTextArea label {
-        color: #7f8da0 !important;
-        font-size: .7rem !important;
-        text-transform: uppercase;
-        letter-spacing: .08em;
-    }
-
-    .stButton button {
-        border: 1px solid var(--line);
-        background: #101924;
-        color: #cfd9e4;
-        border-radius: 5px;
-        transition: all 0.2s ease;
-    }
-    .stButton button:hover {
-        border-color: var(--accent);
-        color: #ffffff;
-    }
-
-    div[data-testid="stDataFrame"] {
-        border-radius: 6px;
-        border: 1px solid var(--line);
-        overflow: hidden;
-    }
-
-    .badge-pill {
+    /* Badges */
+    .badge-pill {{
         display: inline-flex;
         align-items: center;
-        padding: 2px 8px;
-        border-radius: 4px;
-        font-size: 0.7rem;
+        padding: 2px 7px;
+        border-radius: 3px;
+        font-size: 10.5px;
+        font-family: {MONO_FONT};
         font-weight: 600;
-        letter-spacing: 0.04em;
-    }
-    .badge-cyan { background: rgba(92,200,255,0.12); color: var(--accent); border: 1px solid rgba(92,200,255,0.25); }
-    .badge-green { background: rgba(82,210,115,0.12); color: var(--good); border: 1px solid rgba(82,210,115,0.25); }
-    .badge-amber { background: rgba(245,184,75,0.12); color: var(--warn); border: 1px solid rgba(245,184,75,0.25); }
-    .badge-red { background: rgba(255,107,107,0.12); color: var(--bad); border: 1px solid rgba(255,107,107,0.25); }
-    .badge-purple { background: rgba(155,140,255,0.12); color: var(--violet); border: 1px solid rgba(155,140,255,0.25); }
+    }}
+    .badge-cyan {{ background: rgba(92,200,255,0.12); color: {SIGNAL_CYAN}; border: 1px solid rgba(92,200,255,0.3); }}
+    .badge-green {{ background: rgba(63,167,150,0.15); color: {SIGNAL_GREEN}; border: 1px solid rgba(63,167,150,0.3); }}
+    .badge-amber {{ background: rgba(232,163,61,0.15); color: {SIGNAL_AMBER}; border: 1px solid rgba(232,163,61,0.3); }}
+    .badge-red {{ background: rgba(217,83,79,0.15); color: {SIGNAL_RED}; border: 1px solid rgba(217,83,79,0.3); }}
+    .badge-violet {{ background: rgba(139,127,209,0.15); color: {SIGNAL_VIOLET}; border: 1px solid rgba(139,127,209,0.3); }}
 
-    footer { visibility: hidden; }
+    /* Streamlit overrides */
+    div[data-testid="stDataFrame"] {{
+        border-radius: 4px;
+        border: 1px solid {LINE_GRID};
+        overflow: hidden;
+    }}
+    .stSelectbox label, .stDateInput label, .stMultiSelect label, .stTextArea label {{
+        color: {TEXT_MUTED} !important;
+        font-size: 11px !important;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        font-family: {MONO_FONT};
+    }}
+    .stButton button {{
+        border: 1px solid {LINE_GRID};
+        background: {BG_PANEL_ALT};
+        color: {TEXT_PRIMARY};
+        border-radius: 4px;
+        font-family: {MONO_FONT};
+    }}
+    .stButton button:hover {{
+        border-color: {SIGNAL_CYAN};
+        color: #ffffff;
+    }}
+    footer {{ visibility: hidden; }}
 </style>
 """, unsafe_allow_html=True)
+
+
+# -----------------------------------------------------------------------------
+# UI HELPER FUNCTIONS
+# -----------------------------------------------------------------------------
+def status_dot(color_class: str) -> str:
+    return f'<span class="status-dot dot-{color_class}"></span>'
+
+
+def readout_card(label: str, value: str, sub: str = "", dot: str = "neutral"):
+    st.markdown(f"""
+        <div class="readout-card">
+            <div class="readout-label">{status_dot(dot)}{label}</div>
+            <div class="readout-value">{value}</div>
+            <div class="readout-sub">{sub}</div>
+        </div>
+    """, unsafe_allow_html=True)
+
+
+def section_header(eyebrow: str, title: str):
+    st.markdown(f"""
+        <div class="section-eyebrow">{eyebrow}</div>
+        <div class="section-title">{title}</div>
+    """, unsafe_allow_html=True)
+
+
+def anomaly_symbol_legend():
+    st.markdown(f"""
+        <div class="symbol-legend">
+            <span>{status_dot('green')} <b>NORMAL</b> — Within 30d Baseline</span>
+            <span>▲ {status_dot('amber')} <b>CONGESTION_SURGE</b> — Z &gt; 2.5</span>
+            <span>✕ {status_dot('violet')} <b>SENSOR_OUTAGE</b> — Zero AIS Calls</span>
+            <span>◆ {status_dot('red')} <b>VERIFIED_DISRUPTION</b> — GDACS Crisis Match</span>
+        </div>
+    """, unsafe_allow_html=True)
+
+
+def status_for_anomaly(category: str):
+    if category == "VERIFIED_DISRUPTION":
+        return "red", "VERIFIED DISRUPTION"
+    if category == "SENSOR_OUTAGE":
+        return "violet", "SENSOR OUTAGE"
+    if category == "CONGESTION_SURGE":
+        return "amber", "CONGESTION SURGE"
+    return "green", "NORMAL FLOW"
+
+
+def fmt_num(value, decimals=0):
+    if pd.isna(value):
+        return "—"
+    return f"{value:,.{decimals}f}"
 
 
 # -----------------------------------------------------------------------------
@@ -284,7 +424,12 @@ def load_dim_chokepoints():
     runner = get_query_runner()
     con = runner.get_connection()
     try:
-        return con.execute("SELECT * FROM dim_chokepoints ORDER BY chokepoint_name").df()
+        return con.execute("""
+            SELECT DISTINCT c.*
+            FROM dim_chokepoints c
+            JOIN fact_chokepoints_daily f ON c.chokepoint_id = f.chokepoint_id
+            ORDER BY c.chokepoint_name
+        """).df()
     finally:
         con.close()
 
@@ -335,120 +480,85 @@ def load_latest_port_signals():
 
 
 @st.cache_data(ttl=600)
-def load_global_volatility_ranking():
+def load_dq_kpis():
     runner = get_query_runner()
     con = runner.get_connection()
     try:
-        return con.execute("""
-            SELECT 
-                p.port_name,
-                p.country,
-                p.continent,
-                p.iso3,
-                p.latitude,
-                p.longitude,
-                ROUND(AVG(f.portcalls_total), 1) AS avg_daily_calls,
-                ROUND(AVG(f.volatility_30d), 3) AS avg_volatility,
-                ROUND(AVG(f.congestion_index), 2) AS avg_congestion_index,
-                COUNT(CASE WHEN f.anomaly_category = 'CONGESTION_SURGE' THEN 1 END) AS surge_events,
-                COUNT(CASE WHEN f.anomaly_category = 'VERIFIED_DISRUPTION' THEN 1 END) AS verified_disruptions,
-                COUNT(CASE WHEN f.anomaly_category = 'SENSOR_OUTAGE' THEN 1 END) AS sensor_drops
-            FROM feature_port_daily_metrics f
-            JOIN dim_ports p ON f.port_id = p.port_id
-            GROUP BY p.port_name, p.country, p.continent, p.iso3, p.latitude, p.longitude
-            ORDER BY avg_daily_calls DESC
-        """).df()
+        total_rows = con.execute("SELECT COUNT(*) FROM fact_port_daily").fetchone()[0]
+        dup_count = con.execute("""
+            SELECT COALESCE(SUM(record_count), 0) FROM dq_audit_log
+            WHERE issue_type = 'DUPLICATE_PORT_DAY'
+        """).fetchone()[0]
+        gap_intervals = con.execute("""
+            SELECT COUNT(*) FROM dq_audit_log WHERE check_name = 'MISSING_DATE_GAP'
+        """).fetchone()[0]
+        gap_days = con.execute("""
+            SELECT COALESCE(SUM(record_count), 0) FROM dq_audit_log
+            WHERE check_name = 'MISSING_DATE_GAP'
+        """).fetchone()[0]
+        outlier_count = con.execute("""
+            SELECT COUNT(*) FROM dq_audit_log WHERE check_category = 'ANOMALY_DETECTION'
+        """).fetchone()[0]
+        return {
+            "total_rows": int(total_rows),
+            "dup_count": int(dup_count),
+            "gap_intervals": int(gap_intervals),
+            "gap_days": int(gap_days),
+            "outlier_count": int(outlier_count),
+        }
     finally:
         con.close()
 
 
-# -----------------------------------------------------------------------------
-# PLOT & LAYOUT HELPERS
-# -----------------------------------------------------------------------------
-def dark_layout(fig, height=430, hovermode="x unified"):
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#111923",
-        plot_bgcolor="#111923",
-        font=dict(color="#cbd5e1", size=11),
-        hovermode=hovermode,
-        height=height,
-        margin=dict(l=10, r=10, t=35, b=10),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.01,
-            xanchor="right",
-            x=1,
-            font=dict(size=10),
-        ),
-        xaxis=dict(gridcolor="#202b39", zeroline=False),
-        yaxis=dict(gridcolor="#202b39", zeroline=False),
-    )
-    return fig
+def _port_matches(affected_ports: str, target_port_id: str) -> bool:
+    if not affected_ports:
+        return False
+    tokens = {t.strip() for t in str(affected_ports).split(",")}
+    return target_port_id in tokens
 
 
-def terminal_card(label, value, note=""):
-    return f"""
-    <div class='terminal-card'>
-        <div class='terminal-label'>{label}</div>
-        <div class='terminal-value'>{value}</div>
-        <div class='terminal-note'>{note}</div>
-    </div>
-    """
-
-
-def fmt_num(value, decimals=0):
-    if pd.isna(value):
-        return "—"
-    return f"{value:,.{decimals}f}"
-
-
-def status_for_anomaly(category):
-    if category == "VERIFIED_DISRUPTION":
-        return "dot-bad", "DISRUPTION"
-    if category == "SENSOR_OUTAGE":
-        return "dot-purple", "SENSOR DROP"
-    if category == "CONGESTION_SURGE":
-        return "dot-warn", "ACTIVITY SURGE"
-    return "dot-good", "NORMAL"
-
-
-# -----------------------------------------------------------------------------
-# VIEW 1: GLOBAL OPERATIONS RADAR
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 1: GLOBAL PULSE & FLEET RADAR
+# =============================================================================
 def render_global_pulse(ports_df, chokepoints_df, runner):
-    st.markdown("<div class='brand'>MARITIME INTELLIGENCE / GLOBAL PULSE</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>Global Port & Chokepoint Command</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>High-density operational telemetry tracking daily vessel flows, rolling anomalies, and strategic supply chain bottlenecks.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">Telemetry Console // Global Maritime Grid</div>
+                <div class="console-title">Global Port &amp; Chokepoint Fleet Radar</div>
+                <div class="console-sub">Real-time situational telemetry over 47,000+ daily AIS port observations and strategic maritime corridors.</div>
+            </div>
+            <div>
+                <span class="badge-pill badge-green">● PIPELINE: ONLINE</span>
+                <span class="badge-pill badge-cyan" style="margin-left: 6px;">DUCKDB VECTORIZED</span>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
 
     latest = load_latest_port_signals()
     total_ports = len(ports_df)
     anomalies = int((latest["anomaly_category"] != "NORMAL").sum()) if not latest.empty else 0
-    disruptions = int((latest["anomaly_category"] == "VERIFIED_DISRUPTION").sum()) if not latest.empty else 0
-    outages = int((latest["anomaly_category"] == "SENSOR_OUTAGE").sum()) if not latest.empty else 0
     surges = int((latest["anomaly_category"] == "CONGESTION_SURGE").sum()) if not latest.empty else 0
-    avg_deviation = latest["congestion_index"].mean() if not latest.empty else 0
+    outages = int((latest["anomaly_category"] == "SENSOR_OUTAGE").sum()) if not latest.empty else 0
+    disruptions = int((latest["anomaly_category"] == "VERIFIED_DISRUPTION").sum()) if not latest.empty else 0
+    avg_dev = latest["congestion_index"].mean() if not latest.empty else 0.0
 
-    # Top KPI Row
-    a, b, c, d, e = st.columns(5)
-    with a:
-        st.markdown(terminal_card("MONITORED HUBS", f"{total_ports:,} Ports", "global AIS coverage"), unsafe_allow_html=True)
-    with b:
-        st.markdown(terminal_card("ACTIVE SIGNALS", f"{anomalies:,} Ports", "abnormal threshold flags"), unsafe_allow_html=True)
-    with c:
-        st.markdown(terminal_card("CONGESTION SURGES", f"{surges:,} Ports", "Z-Score > 2.5 baseline"), unsafe_allow_html=True)
-    with d:
-        st.markdown(terminal_card("SENSOR DROPOUTS", f"{outages:,} Ports", "filtered AIS transponder loss"), unsafe_allow_html=True)
-    with e:
-        st.markdown(terminal_card("MEAN FLOW DEV.", f"{avg_deviation:+.1f}%", "vs 30d rolling baseline"), unsafe_allow_html=True)
+    # Top Readout KPIs
+    k1, k2, k3, k4, k5 = st.columns(5)
+    with k1:
+        readout_card("Monitored Hubs", f"{total_ports:,} Ports", "global AIS coverage", "cyan")
+    with k2:
+        readout_card("Active Signals", f"{anomalies:,} Ports", "abnormal threshold flags", "amber" if anomalies else "green")
+    with k3:
+        readout_card("Congestion Surges", f"{surges:,} Ports", "Z-Score > 2.5 baseline", "amber" if surges else "green")
+    with k4:
+        readout_card("Sensor Dropouts", f"{outages:,} Ports", "filtered AIS dropouts", "violet" if outages else "green")
+    with k5:
+        readout_card("Mean Flow Deviation", f"{avg_dev:+.1f}%", "vs 30d baseline", "neutral")
 
-    st.markdown("<div class='section-label'>GEOSPATIAL FLEET RADAR & OBSERVABILITY</div>", unsafe_allow_html=True)
+    st.markdown("<br>", unsafe_allow_html=True)
 
-    # Prepare Geospatial Data
+    # Geospatial Radar + Telemetry Panel
     map_df = ports_df.copy()
     map_df["latitude"] = pd.to_numeric(map_df["latitude"], errors="coerce")
     map_df["longitude"] = pd.to_numeric(map_df["longitude"], errors="coerce")
@@ -457,8 +567,10 @@ def render_global_pulse(ports_df, chokepoints_df, runner):
     map_df["signal"] = map_df["anomaly_category"].fillna("NORMAL")
     map_df["display_size"] = map_df["portcalls_total"].fillna(10).clip(lower=8, upper=120)
 
-    map_col, side_col = st.columns([2.6, 1], gap="large")
+    map_col, side_col = st.columns([2.7, 1], gap="large")
     with map_col:
+        section_header("01 // Geospatial Fleet Radar", "Monitored Gateway Ports & Density Nodes")
+        
         # High-Resolution Carto Dark-Matter Vector Mapbox
         fig_map = px.scatter_mapbox(
             map_df,
@@ -481,34 +593,29 @@ def render_global_pulse(ports_df, chokepoints_df, runner):
             zoom=1.45,
             center=dict(lat=22.0, lon=50.0),
             mapbox_style="carto-darkmatter",
-            template="plotly_dark",
-            color_discrete_map={
-                "NORMAL": "#5cc8ff",
-                "CONGESTION_SURGE": "#f5b84b",
-                "VERIFIED_DISRUPTION": "#ff6b6b",
-                "SENSOR_OUTAGE": "#9b8cff",
-            },
-            labels={"signal": "Status Signal", "portcalls_total": "Daily Calls"}
+            template="ocean_console",
+            color_discrete_map=ANOMALY_COLOR_MAP,
+            labels={"signal": "Status", "portcalls_total": "Daily Calls"}
         )
         fig_map.update_layout(
-            height=530,
+            height=540,
             margin=dict(l=0, r=0, t=0, b=0),
             legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(size=10))
         )
         st.plotly_chart(fig_map, use_container_width=True, config={"displayModeBar": False})
 
     with side_col:
-        st.markdown("<div class='section-label'>LIVE TELEMETRY BREAKDOWN</div>", unsafe_allow_html=True)
+        section_header("02 // Live Telemetry", "Signal Breakdown")
         signal_counts = latest["anomaly_category"].value_counts() if not latest.empty else pd.Series(dtype=int)
         for category in ["CONGESTION_SURGE", "VERIFIED_DISRUPTION", "SENSOR_OUTAGE", "NORMAL"]:
-            dot, label = status_for_anomaly(category)
+            color_class, label = status_for_anomaly(category)
             count = int(signal_counts.get(category, 0))
             st.markdown(
-                f"<div class='status-line'><span class='dot {dot}'></span><span>{label}</span><strong style='margin-left:auto; color: #f5f8fb;'>{count}</strong></div>",
+                f"<div class='status-line'>{status_dot(color_class)}<span>{label}</span><strong style='margin-left:auto; color: {TEXT_PRIMARY};'>{count}</strong></div>",
                 unsafe_allow_html=True,
             )
 
-        st.markdown("<div class='section-label'>CRITICAL CHOKEPOINT STATUS</div>", unsafe_allow_html=True)
+        section_header("03 // Chokepoints", "Critical Corridor Watch")
         if not chokepoints_df.empty:
             for _, row in chokepoints_df.head(6).iterrows():
                 st.markdown(
@@ -516,28 +623,30 @@ def render_global_pulse(ports_df, chokepoints_df, runner):
                     unsafe_allow_html=True,
                 )
 
-    # Port Signal Ranking Table
-    st.markdown("<div class='section-label'>TOP ELEVATED ACTIVITY & ANOMALY RANKING</div>", unsafe_allow_html=True)
+    section_header("04 // Signal Ranking", "Top Deviations Against 30-Day Moving Baseline")
     ranking = map_df[["port_name", "country", "continent", "portcalls_total", "congestion_index", "anomaly_category"]].copy()
     ranking = ranking.sort_values("congestion_index", ascending=False).head(10)
-    ranking.columns = ["Port", "Country", "Region", "Latest Vessel Calls", "Baseline Deviation (%)", "Anomaly Classification"]
+    ranking.columns = ["Port", "Country", "Region", "Latest Calls", "Baseline Deviation (%)", "Anomaly Classification"]
     st.dataframe(ranking, use_container_width=True, hide_index=True)
 
 
-# -----------------------------------------------------------------------------
-# VIEW 2: PORT INTELLIGENCE & FORENSIC LAB
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 2: PORT INTELLIGENCE & TIME-SERIES FORENSICS
+# =============================================================================
 def render_port_intelligence(ports_df, runner):
-    st.markdown("<div class='brand'>PORT INTELLIGENCE / TIME-SERIES FORENSICS</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>Port Activity & Baseline Forensics</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>Inspect 30-day statistical baselines, ±2σ confidence envelopes, vessel class composition, and registered disaster overlaps.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">Port Intelligence // Forensic Signal Analysis</div>
+                <div class="console-title">Vessel Activity &amp; Baseline Forensics</div>
+                <div class="console-sub">Statistical confidence envelopes (±2σ), cargo class splits, and GDACS disaster cross-verification.</div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
 
     port_list = ports_df["port_name"].tolist()
     default_idx = port_list.index("Mundra") if "Mundra" in port_list else 0
-    
+
     col_p1, col_p2 = st.columns([2, 2])
     with col_p1:
         selected_port_name = st.selectbox("Select Target Strategic Port:", port_list, index=default_idx)
@@ -546,16 +655,15 @@ def render_port_intelligence(ports_df, runner):
     ts = runner.get_port_time_series(selected["port_id"])
     ts["activity_date"] = pd.to_datetime(ts["activity_date"])
     min_date, max_date = ts["activity_date"].min().date(), ts["activity_date"].max().date()
-    
-    with col_p2:
-        start, end = st.date_input("Analysis Window:", (min_date, max_date), min_value=min_date, max_value=max_date)
-    
-    filtered = ts[(ts["activity_date"].dt.date >= start) & (ts["activity_date"].dt.date <= end)].copy()
-    if filtered.empty:
-        st.warning("No observations exist in the selected window.")
-        return
 
-    # Fetch Feature Metrics with std_30d for confidence bounds
+    with col_p2:
+        date_range = st.date_input("Observation Window:", (min_date, max_date), min_value=min_date, max_value=max_date)
+        if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+            start, end = date_range
+        else:
+            start, end = min_date, max_date
+
+    # Load complete feature metrics with std_30d
     con = runner.get_connection()
     try:
         full_metrics = con.execute("""
@@ -570,6 +678,10 @@ def render_port_intelligence(ports_df, runner):
         con.close()
 
     plot_data = full_metrics[(full_metrics["activity_date"].dt.date >= start) & (full_metrics["activity_date"].dt.date <= end)].copy()
+    if plot_data.empty:
+        st.warning("No telemetry recorded in the selected date window.")
+        return
+
     plot_data["upper_bound"] = plot_data["portcalls_ma_30d"] + (2 * plot_data["portcalls_std_30d"].fillna(0))
     plot_data["lower_bound"] = (plot_data["portcalls_ma_30d"] - (2 * plot_data["portcalls_std_30d"].fillna(0))).clip(lower=0)
 
@@ -579,19 +691,28 @@ def render_port_intelligence(ports_df, runner):
     outage_days = int((plot_data["anomaly_category"] == "SENSOR_OUTAGE").sum())
     disruption_days = int((plot_data["anomaly_category"] == "VERIFIED_DISRUPTION").sum())
 
-    # Terminal Metric Cards
+    # Readout Cards
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Latest Activity", fmt_num(latest["portcalls_total"], 0), f"Mean: {avg_calls:.1f}")
-    c2.metric("30d Baseline", fmt_num(latest["portcalls_ma_30d"], 1), "Rolling Average")
-    c3.metric("Baseline Deviation", f"{latest['congestion_index']:+.1f}%", "vs Normal State")
-    c4.metric("Surge / Outage Days", f"{surge_days} / {outage_days}", "Z > 2.5 / Zero Drop")
-    c5.metric("Current State", status_for_anomaly(latest["anomaly_category"])[1])
+    with c1:
+        readout_card("Latest Activity", fmt_num(latest["portcalls_total"]), f"Mean: {avg_calls:.1f} / day", "neutral")
+    with c2:
+        readout_card("30D Baseline", fmt_num(latest["portcalls_ma_30d"], 1), "rolling mean", "neutral")
+    with c3:
+        readout_card("Flow Deviation", f"{latest['congestion_index']:+.1f}%", "vs expected baseline", "amber" if abs(latest['congestion_index']) > 20 else "green")
+    with c4:
+        readout_card("Surges / Outages", f"{surge_days} / {outage_days}", "Z > 2.5 / zero drops", "amber" if surge_days else "neutral")
+    with c5:
+        dot_color, label = status_for_anomaly(latest["anomaly_category"])
+        readout_card("Current State", label, "latest observation", dot_color)
 
-    # Multi-Layer Time Series Chart with Confidence Envelopes
-    st.markdown("<div class='section-label'>STATISTICAL BASELINE & CONFIDENCE ENVELOPE (±2σ)</div>", unsafe_allow_html=True)
+    st.markdown("<br>", unsafe_allow_html=True)
+    anomaly_symbol_legend()
+
+    # Time Series Chart with Confidence Bands
+    section_header("01 // Time Series Telemetry", "Daily Portcalls, Confidence Envelopes (±2σ) & Anomaly Pinpointing")
     fig = go.Figure()
 
-    # Confidence Envelope
+    # ±2σ Shaded Confidence Envelope
     fig.add_trace(go.Scatter(
         x=plot_data["activity_date"], y=plot_data["upper_bound"],
         mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"
@@ -600,35 +721,35 @@ def render_port_intelligence(ports_df, runner):
         x=plot_data["activity_date"], y=plot_data["lower_bound"],
         mode="lines", line=dict(width=0), fill="tonexty",
         fillcolor="rgba(92, 200, 255, 0.08)",
-        name="±2σ Confidence Envelope", hoverinfo="skip"
+        name="±2σ Expected Baseline Envelope", hoverinfo="skip"
     ))
 
-    # Actual Portcalls
+    # Observed Portcalls
     fig.add_trace(go.Scatter(
         x=plot_data["activity_date"], y=plot_data["portcalls_total"],
         mode="lines", name="Observed Daily Calls",
-        line=dict(color="#d8e0e8", width=1.4), opacity=0.8
+        line=dict(color=TEXT_MUTED, width=1.3), opacity=0.8
     ))
     # 7-day MA
     fig.add_trace(go.Scatter(
         x=plot_data["activity_date"], y=plot_data["portcalls_ma_7d"],
-        mode="lines", name="7d Moving Average",
-        line=dict(color="#5cc8ff", width=1.8, dash="dot")
+        mode="lines", name="7-Day MA (Short-term)",
+        line=dict(color=SIGNAL_AMBER, width=1.8, dash="dot")
     ))
-    # 30-day Baseline
+    # 30-day True Baseline
     fig.add_trace(go.Scatter(
         x=plot_data["activity_date"], y=plot_data["portcalls_ma_30d"],
-        mode="lines", name="30d True Baseline",
-        line=dict(color="#52d273", width=2.2)
+        mode="lines", name="30-Day True Baseline",
+        line=dict(color=SIGNAL_GREEN, width=2.2)
     ))
 
     # Anomaly Markers
     marker_specs = [
-        ("CONGESTION_SURGE", "Activity Surge (Z > 2.5)", "#f5b84b", "triangle-up"),
-        ("SENSOR_OUTAGE", "Sensor Outage (0 Calls)", "#9b8cff", "x"),
-        ("VERIFIED_DISRUPTION", "Verified Disruption", "#ff6b6b", "diamond"),
+        ("CONGESTION_SURGE", "Congestion Surge (Z > 2.5)", SIGNAL_AMBER, "triangle-up"),
+        ("SENSOR_OUTAGE", "Sensor Outage (0 Calls)", SIGNAL_VIOLET, "x"),
+        ("VERIFIED_DISRUPTION", "Verified Disaster Event", SIGNAL_RED, "diamond"),
     ]
-    for category, label, color, symbol in marker_specs:
+    for category, m_label, color, symbol in marker_specs:
         pts = plot_data[plot_data["anomaly_category"] == category]
         if pts.empty:
             continue
@@ -637,19 +758,25 @@ def render_port_intelligence(ports_df, runner):
                 x=pts["activity_date"],
                 y=pts["portcalls_total"],
                 mode="markers",
-                name=label,
+                name=m_label,
                 marker=dict(color=color, size=8, symbol=symbol),
                 customdata=pts[["portcalls_zscore_30d", "congestion_index"]].fillna(0),
                 hovertemplate="%{x|%d %b %Y}<br>Calls: %{y:.0f}<br>Z-score: %{customdata[0]:.2f}<br>Deviation: %{customdata[1]:+.1f}%<extra></extra>",
             )
         )
 
-    dark_layout(fig, height=460)
-    fig.update_layout(yaxis_title="Daily Vessel Portcalls", xaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    fig.update_layout(
+        template="ocean_console",
+        hovermode="x unified",
+        height=460,
+        yaxis_title="Vessel Portcalls",
+        xaxis_title=None,
+        margin=dict(l=10, r=10, t=30, b=10)
+    )
+    st.plotly_chart(fig, use_container_width=True)
 
-    # Vessel Classification & Cargo Flow Composition
-    st.markdown("<div class='section-label'>VESSEL TYPE BREAKDOWN & IMPORT/EXPORT FLOWS</div>", unsafe_allow_html=True)
+    # Vessel Classification & Cargo Flow Balance
+    section_header("02 // Fleet Composition & Trade Volume", "Vessel Classification (Stacked Area) & Import/Export Balance")
     con = runner.get_connection()
     try:
         fact_df = con.execute("""
@@ -676,49 +803,53 @@ def render_port_intelligence(ports_df, runner):
             x="activity_date",
             y=["portcalls_container", "portcalls_tanker", "portcalls_dry_bulk", "portcalls_general_cargo", "portcalls_roro"],
             labels={"value": "Vessels", "variable": "Class", "activity_date": "Date"},
-            template="plotly_dark",
-            color_discrete_sequence=["#5cc8ff", "#52d273", "#f5b84b", "#9b8cff", "#ff6b6b"]
+            template="ocean_console",
+            color_discrete_sequence=[SIGNAL_CYAN, SIGNAL_GREEN, SIGNAL_AMBER, SIGNAL_VIOLET, SIGNAL_RED]
         )
-        dark_layout(fig_vessel, height=300)
-        fig_vessel.update_layout(margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Vessels")
-        st.plotly_chart(fig_vessel, use_container_width=True, config={"displayModeBar": False})
+        fig_vessel.update_layout(height=290, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Vessels", xaxis_title=None)
+        st.plotly_chart(fig_vessel, use_container_width=True)
 
     with col_v2:
         st.caption("Import vs Export Metric Tonnage Comparison")
         fig_trade = go.Figure()
         fig_trade.add_trace(go.Scatter(
             x=fact_filtered["activity_date"], y=fact_filtered["import_total"],
-            name="Import Tonnage", line=dict(color="#5cc8ff", width=1.5)
+            name="Import Tonnage", line=dict(color=SIGNAL_CYAN, width=1.5)
         ))
         fig_trade.add_trace(go.Scatter(
             x=fact_filtered["activity_date"], y=fact_filtered["export_total"],
-            name="Export Tonnage", line=dict(color="#52d273", width=1.5)
+            name="Export Tonnage", line=dict(color=SIGNAL_GREEN, width=1.5)
         ))
-        dark_layout(fig_trade, height=300)
-        fig_trade.update_layout(margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Metric Tons / Index")
-        st.plotly_chart(fig_trade, use_container_width=True, config={"displayModeBar": False})
+        fig_trade.update_layout(
+            template="ocean_console",
+            height=290,
+            margin=dict(l=10, r=10, t=10, b=10),
+            yaxis_title="Metric Tons / Index",
+            xaxis_title=None
+        )
+        st.plotly_chart(fig_trade, use_container_width=True)
 
-    # Port Profile & Disruption Overlaps
+    # Reference Details & Disaster Cross-Verification
     left, right = st.columns([1.2, 1], gap="large")
     with left:
-        st.markdown("<div class='section-label'>PORT REFERENCE PROFILE</div>", unsafe_allow_html=True)
+        section_header("03 // Port Profile", "Master Metadata & Terminal Registry")
         st.markdown(
-            f"<div class='panel'><strong>{selected['port_name']}</strong><br>"
-            f"<span style='color:#8290a3'>{selected['country']} · ISO3: <code>{selected.get('iso3', '—')}</code> · UN/LOCODE: <code>{selected.get('locode', '—')}</code></span><br><br>"
-            f"<b>Primary Industry Focus</b>: {selected.get('industry_top1', 'General Freight')}<br>"
-            f"<b>Secondary Industry Focus</b>: {selected.get('industry_top2', 'Bulk Cargo')}<br>"
-            f"<b>Geographic Coordinates</b>: <code>{selected.get('latitude', '—')}</code>, <code>{selected.get('longitude', '—')}</code></div>",
+            f"<div class='panel-box'><strong>{selected['port_name']}</strong><br>"
+            f"<span style='color:{TEXT_MUTED}'>{selected['country']} · ISO3: <code>{selected.get('iso3', '—')}</code> · UN/LOCODE: <code>{selected.get('locode', '—')}</code></span><br><br>"
+            f"<b>Primary Industry</b>: {selected.get('industry_top1', 'General Freight')}<br>"
+            f"<b>Secondary Industry</b>: {selected.get('industry_top2', 'Bulk Cargo')}<br>"
+            f"<b>Harbor Coordinates</b>: <code>{selected.get('latitude', '—')}</code>, <code>{selected.get('longitude', '—')}</code></div>",
             unsafe_allow_html=True,
         )
     with right:
-        st.markdown("<div class='section-label'>REGISTERED DISASTER OVERLAP (GDACS)</div>", unsafe_allow_html=True)
+        section_header("04 // Disaster Registry", "GDACS Event Cross-Matching")
         events = load_disruptions_catalog()
-        affected = events[
-            events["affected_ports"].fillna("").str.contains(str(selected["port_id"]), regex=False)
-            | events["affected_country"].fillna("").str.contains(str(selected["country"]), regex=False)
-        ]
+        port_mask = events["affected_ports"].apply(lambda p: _port_matches(p, selected["port_id"])) | (
+            events["affected_country"].fillna("") == selected["iso3"]
+        )
+        affected = events[port_mask]
         if affected.empty:
-            st.markdown("<div class='panel'>No catastrophic natural disaster directly overlapped this port's active tracking window.</div>", unsafe_allow_html=True)
+            st.markdown("<div class='panel-box'>No registered disaster intersected this specific port corridor during the active window.</div>", unsafe_allow_html=True)
         else:
             for _, event in affected.head(5).iterrows():
                 st.markdown(
@@ -727,26 +858,36 @@ def render_port_intelligence(ports_df, runner):
                 )
 
 
-# -----------------------------------------------------------------------------
-# VIEW 3: CHOKEPOINT WATCH & TRADE REROUTING
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 3: STRATEGIC CHOKEPOINTS & TRADE REROUTING
+# =============================================================================
 def render_chokepoints(chokepoints_df, runner):
-    st.markdown("<div class='brand'>CHOKEPOINT WATCH / TRADE BOTTLENECKS</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>Strategic Maritime Chokepoint Watch</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>Track transit volume through global canals and straits with Red Sea crisis rerouting analysis.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">Chokepoint Watch // Global Bottleneck Telemetry</div>
+                <div class="console-title">Strategic Maritime Chokepoint Watch</div>
+                <div class="console-sub">Transit volumes through critical canals and straits with Red Sea crisis Cape rerouting analysis.</div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
+
+    if chokepoints_df.empty:
+        st.info("No chokepoints with ingested transit data yet.")
+        return
 
     names = chokepoints_df["chokepoint_name"].tolist()
     default_idx = names.index("Suez Canal") if "Suez Canal" in names else 0
-    selected_name = st.selectbox("Select Critical Maritime Chokepoint:", names, index=default_idx)
+    selected_name = st.selectbox("Select Maritime Chokepoint:", names, index=default_idx)
     meta = chokepoints_df[chokepoints_df["chokepoint_name"] == selected_name].iloc[0]
-    
+
     ts = runner.get_chokepoint_time_series(meta["chokepoint_id"])
     ts["activity_date"] = pd.to_datetime(ts["activity_date"])
+    if ts.empty:
+        st.info("No transit records available for this chokepoint.")
+        return
 
-    # Pre/Post Crisis Comparison (Nov 2023 Boundary)
+    # Pre/Post Crisis Comparison (Nov 19, 2023 Boundary)
     pre_crisis = ts[ts["activity_date"] < "2023-11-19"]
     post_crisis = ts[ts["activity_date"] >= "2023-11-19"]
     pre_avg = pre_crisis["transit_total"].mean() if not pre_crisis.empty else 0
@@ -757,45 +898,54 @@ def render_chokepoints(chokepoints_df, runner):
     avg = ts["transit_total"].mean()
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Latest Transits", fmt_num(latest["transit_total"]), f"Daily Average: {avg:.1f}")
-    c2.metric("Pre-Crisis Baseline", fmt_num(pre_avg, 1), "Jan 2022 – Nov 2023")
-    c3.metric("Post-Crisis Volume", fmt_num(post_avg, 1), "Nov 2023 – Dec 2024")
-    c4.metric("Geopolitical Shock", f"{shock_pct:+.1f}%", "Cape Rerouting Impact")
+    with c1:
+        readout_card("Latest Transits", fmt_num(latest["transit_total"]), f"Daily Average: {avg:.1f}", "neutral")
+    with c2:
+        readout_card("Pre-Crisis Mean", fmt_num(pre_avg, 1), "Jan 2022 – Nov 2023", "neutral")
+    with c3:
+        readout_card("Post-Crisis Mean", fmt_num(post_avg, 1), "Nov 2023 – Dec 2024", "neutral")
+    with c4:
+        readout_card("Geopolitical Shock", f"{shock_pct:+.1f}%", "Cape rerouting impact", "red" if shock_pct < 0 else "green")
 
-    # Time Series Plot
-    st.markdown(f"<div class='section-label'>DAILY TRANSIT VOLUME: {selected_name}</div>", unsafe_allow_html=True)
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # Chokepoint Transit Time-Series
+    section_header("01 // Transit Telemetry", f"Daily Vessel Transits — {selected_name}")
     fig = go.Figure()
     for col, label, color, width in [
-        ("transit_total", "Total Daily Transits", "#d8e0e8", 2.0),
-        ("transit_container", "Container Vessels", "#5cc8ff", 1.5),
-        ("transit_tanker", "Tankers & Liquid Cargo", "#52d273", 1.5),
+        ("transit_total", "Total Daily Transits", TEXT_PRIMARY, 2.0),
+        ("transit_container", "Container Vessels", SIGNAL_AMBER, 1.5),
+        ("transit_tanker", "Tankers & Liquid Cargo", SIGNAL_GREEN, 1.5),
     ]:
         fig.add_trace(go.Scatter(x=ts["activity_date"], y=ts[col], mode="lines", name=label, line=dict(color=color, width=width)))
 
     if "Suez" in selected_name or "Bab" in selected_name:
         fig.add_vrect(
             x0="2023-11-19", x1="2024-12-31",
-            fillcolor="#ff6b6b", opacity=0.08,
+            fillcolor=SIGNAL_RED, opacity=0.10,
             layer="below", line_width=0,
             annotation_text="RED SEA CRISIS / CAPE REROUTING",
             annotation_position="top left",
-            annotation_font=dict(color="#ff9a9a", size=10),
+            annotation_font=dict(color=TEXT_MUTED, family=MONO_FONT, size=10),
         )
-    dark_layout(fig, height=450)
-    fig.update_layout(yaxis_title="Daily Vessels Transited", xaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-    # Cross-Chokepoint Comparison
-    st.markdown("<div class='section-label'>CROSS-CHOKEPOINT COMPARATIVE REROUTING DYNAMICS</div>", unsafe_allow_html=True)
-    st.caption("Demonstrating trade diversion: Suez Canal volume drops coincide with Cape of Good Hope transit surges.")
-    
+    fig.update_layout(
+        template="ocean_console",
+        height=450,
+        yaxis_title="Vessels Transited",
+        xaxis_title=None,
+        margin=dict(l=10, r=10, t=30, b=10)
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    # Cross-Chokepoint Trade Rerouting Divergence
+    section_header("02 // Cross-Chokepoint Divergence", "Suez Canal Volume Drop vs. Cape of Good Hope Volume Surge")
+    st.caption("Demonstrating global trade rerouting: When Red Sea transit dropped by >50%, Cape of Good Hope volume surged correspondingly.")
+
     con = runner.get_connection()
     try:
         multi_choke_df = con.execute("""
-            SELECT 
-                activity_date,
-                chokepoint_name,
-                transit_total
+            SELECT activity_date, chokepoint_name, transit_total
             FROM fact_chokepoints_daily
             WHERE chokepoint_name IN ('Suez Canal', 'Cape of Good Hope', 'Panama Canal', 'Bab el-Mandeb Strait')
             ORDER BY activity_date ASC
@@ -809,125 +959,127 @@ def render_chokepoints(chokepoints_df, runner):
         x="activity_date",
         y="transit_total",
         color="chokepoint_name",
-        template="plotly_dark",
+        template="ocean_console",
         labels={"transit_total": "Daily Transits", "activity_date": "Date", "chokepoint_name": "Chokepoint"},
         color_discrete_map={
-            "Suez Canal": "#ff6b6b",
-            "Cape of Good Hope": "#52d273",
-            "Panama Canal": "#f5b84b",
-            "Bab el-Mandeb Strait": "#9b8cff"
+            "Suez Canal": SIGNAL_RED,
+            "Cape of Good Hope": SIGNAL_GREEN,
+            "Panama Canal": SIGNAL_AMBER,
+            "Bab el-Mandeb Strait": SIGNAL_VIOLET
         }
     )
-    dark_layout(fig_multi, height=380)
-    fig_multi.update_layout(yaxis_title="Vessels Transited", xaxis_title=None)
-    st.plotly_chart(fig_multi, use_container_width=True, config={"displayModeBar": False})
+    fig_multi.update_layout(height=380, margin=dict(l=10, r=10, t=10, b=10), yaxis_title="Daily Transits", xaxis_title=None)
+    st.plotly_chart(fig_multi, use_container_width=True)
 
 
-# -----------------------------------------------------------------------------
-# VIEW 4: DATA TRUST & OBSERVABILITY CENTER
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 4: DATA QUALITY & PIPELINE HEALTH OBSERVABILITY
+# =============================================================================
 def render_data_quality(runner):
-    st.markdown("<div class='brand'>DATA TRUST / PIPELINE OBSERVABILITY</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>Data Quality & Observability Center</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>Continuous validation across schema conformity, primary key uniqueness, temporal continuity, and outlier classification.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">Observability &amp; QA // Data Trust Center</div>
+                <div class="console-title">Data Quality &amp; Pipeline Health Scorecard</div>
+                <div class="console-sub">Live schema enforcement, primary key uniqueness, date-spine continuity, and noise-vs-event separation.</div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
 
-    dq = load_dq_summary()
-    con = runner.get_connection()
-    try:
-        counts = con.execute("""
-            SELECT anomaly_category, COUNT(*) AS occurrences
-            FROM feature_port_daily_metrics
-            GROUP BY anomaly_category
-            ORDER BY occurrences DESC
-        """).df()
-        audit_count = con.execute("SELECT COUNT(*) FROM dq_audit_log").fetchone()[0]
-        critical_count = con.execute("SELECT COUNT(*) FROM dq_audit_log WHERE severity='CRITICAL'").fetchone()[0]
-    finally:
-        con.close()
-
-    total_anomalies = int(counts.loc[counts["anomaly_category"] != "NORMAL", "occurrences"].sum()) if not counts.empty else 0
-    
+    dq = load_dq_kpis()
     q1, q2, q3, q4 = st.columns(4)
-    q1.metric("Audit Records", f"{audit_count:,}", "Logged DQ events")
-    q2.metric("Statistical Outliers", f"{total_anomalies:,}", "Classified days")
-    q3.metric("Critical Errors", f"{critical_count:,}", "0 duplicate collisions")
-    q4.metric("Continuous Spine", "100.0%", "0 missing temporal gaps")
+    with q1:
+        readout_card("Rows Audited", f"{dq['total_rows']:,}", "fact_port_daily", "neutral")
+    with q2:
+        readout_card("PK Collisions", f"{dq['dup_count']:,}", "0 duplicate records", "green" if dq['dup_count'] == 0 else "amber")
+    with q3:
+        readout_card("Missing Date Gaps", f"{dq['gap_intervals']}", f"{dq['gap_days']} calendar days", "green" if dq['gap_intervals'] == 0 else "amber")
+    with q4:
+        readout_card("Statistical Outliers", f"{dq['outlier_count']:,}", "classified event vs. noise", "neutral")
 
-    left, right = st.columns([1.2, 1], gap="large")
-    with left:
-        st.markdown("<div class='section-label'>VALIDATION ENGINE RESULTS</div>", unsafe_allow_html=True)
-        st.dataframe(dq, use_container_width=True, hide_index=True, height=300)
-    with right:
-        st.markdown("<div class='section-label'>ANOMALY TAXONOMY DISTRIBUTION</div>", unsafe_allow_html=True)
-        if not counts.empty:
-            fig = px.bar(
-                counts,
-                x="occurrences",
-                y="anomaly_category",
-                orientation="h",
-                color="anomaly_category",
-                color_discrete_map={
-                    "NORMAL": "#5cc8ff",
-                    "CONGESTION_SURGE": "#f5b84b",
-                    "VERIFIED_DISRUPTION": "#ff6b6b",
-                    "SENSOR_OUTAGE": "#9b8cff",
-                },
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    dq_summary_df = load_dq_summary()
+    col_c1, col_c2 = st.columns([1.15, 1], gap="large")
+
+    with col_c1:
+        section_header("01 // Validation Checks", "Automated Rule Engine Verification")
+        st.dataframe(dq_summary_df, use_container_width=True, height=290)
+
+    with col_c2:
+        section_header("02 // Signal Taxonomy", "Distribution of Classified Anomaly Events")
+        con = runner.get_connection()
+        try:
+            tax_df = con.execute("""
+                SELECT anomaly_category, COUNT(*) AS occurrences,
+                       ROUND(AVG(congestion_index), 1) AS avg_congestion_impact_pct
+                FROM feature_port_daily_metrics
+                GROUP BY anomaly_category
+                ORDER BY occurrences DESC
+            """).df()
+            fig_pie = px.pie(
+                tax_df, names="anomaly_category", values="occurrences", hole=0.45,
+                color="anomaly_category", color_discrete_map=ANOMALY_COLOR_MAP,
+                template="ocean_console",
             )
-            dark_layout(fig, height=300, hovermode="y")
-            fig.update_layout(showlegend=False, xaxis_title="Rows Audited", yaxis_title=None)
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+            fig_pie.update_layout(margin=dict(l=10, r=10, t=10, b=10), height=290)
+            st.plotly_chart(fig_pie, use_container_width=True)
+        finally:
+            con.close()
 
-    # Live Audit Log Viewer with Filter and CSV Export
-    st.markdown("<div class='section-label'>LIVE QUALITY AUDIT LOG (`dq_audit_log`)</div>", unsafe_allow_html=True)
-    col_f1, col_f2 = st.columns([3, 1])
-    with col_f1:
-        severity = st.multiselect("Filter by Severity:", ["CRITICAL", "HIGH", "MEDIUM", "LOW"], default=["CRITICAL", "HIGH", "MEDIUM"])
-    
-    if not severity:
-        st.info("Select at least one severity level.")
-        return
-
-    placeholders = ",".join(["?"] * len(severity))
+    section_header("03 // Live Audit Trail", "Real-Time Data Quality Audit Log (`dq_audit_log`)")
     con = runner.get_connection()
     try:
-        audit_df = con.execute(f"""
-            SELECT log_id, check_category, check_name, severity, port_id,
-                   affected_date, issue_type, details
+        col_f1, col_f2 = st.columns([3, 1])
+        with col_f1:
+            severity_filter = st.multiselect(
+                "Filter Audit Severity:",
+                ["CRITICAL", "HIGH", "WARNING", "MEDIUM", "LOW"],
+                default=["CRITICAL", "HIGH", "WARNING"],
+            )
+        
+        if not severity_filter:
+            st.info("Select at least one severity level.")
+            return
+
+        placeholders = ",".join(["?"] * len(severity_filter))
+        raw_audit_log = con.execute(f"""
+            SELECT log_id, check_category, check_name, severity, port_id, affected_date, issue_type, details
             FROM dq_audit_log
             WHERE severity IN ({placeholders})
             ORDER BY log_id DESC
             LIMIT 500
-        """, severity).df()
+        """, severity_filter).df()
+
+        with col_f2:
+            st.write("")
+            st.write("")
+            st.download_button(
+                label="📥 Export Audit Log (CSV)",
+                data=raw_audit_log.to_csv(index=False),
+                file_name="ocean_freight_dq_audit_log.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        st.dataframe(raw_audit_log, use_container_width=True, height=360)
     finally:
         con.close()
 
-    with col_f2:
-        st.write("")
-        st.write("")
-        st.download_button(
-            label="📥 Export Audit Log (CSV)",
-            data=audit_df.to_csv(index=False),
-            file_name="maritime_pulse_audit_log.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
 
-    st.dataframe(audit_df, use_container_width=True, height=360, hide_index=True)
-
-
-# -----------------------------------------------------------------------------
-# VIEW 5: LIVE DUCKDB SQL ANALYTICS STUDIO
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 5: IN-MEMORY DUCKDB SQL ANALYTICS STUDIO
+# =============================================================================
 def render_sql_studio(runner):
-    st.markdown("<div class='brand'>INTERACTIVE SQL / IN-MEMORY DUCKDB ENGINE</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>DuckDB SQL Analytics Studio</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>Execute high-performance analytical queries directly against the in-memory columnar database with sub-millisecond benchmarking.</div>",
-        unsafe_allow_html=True,
-    )
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">DuckDB Engine // Sub-Millisecond SQL Sandbox</div>
+                <div class="console-title">Live DuckDB SQL Analytics Studio</div>
+                <div class="console-sub">Execute high-performance analytical queries directly against the in-memory columnar database.</div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
 
     preset_options = {
         "1. Rolling Baseline & Outlier Deviation (Window Functions)": """
@@ -1001,14 +1153,14 @@ LIMIT 15;
         """
     }
 
-    selected_preset = st.selectbox("Select Pre-Configured Query Template:", list(preset_options.keys()))
-    sql_input = st.text_area("SQL Editor (ANSI SQL on DuckDB):", value=preset_options[selected_preset].strip(), height=200)
+    selected_preset = st.selectbox("Select Query Template:", list(preset_options.keys()))
+    sql_input = st.text_area("SQL Editor (Live ANSI SQL on DuckDB):", value=preset_options[selected_preset].strip(), height=200)
 
     col_btn1, col_btn2 = st.columns([1, 4])
     with col_btn1:
-        execute_clicked = st.button("▶ Run SQL Query", type="primary", use_container_width=True)
+        run_btn = st.button("▶ Run SQL Query", type="primary", use_container_width=True)
 
-    if execute_clicked or sql_input:
+    if run_btn or sql_input:
         con = runner.get_connection()
         try:
             start_time = time.time()
@@ -1017,14 +1169,13 @@ LIMIT 15;
 
             st.markdown(f"""
             <div style="display: flex; gap: 10px; align-items: center; margin: 10px 0;">
-                <span class="badge-pill badge-green">✓ {len(query_df):,} ROWS RETURNED</span>
+                <span class="badge-pill badge-green">✓ {len(query_df):,} ROWS</span>
                 <span class="badge-pill badge-cyan">⚡ LATENCY: {elapsed_ms:.2f} ms</span>
-                <span class="badge-pill badge-purple">ENGINE: DuckDB Vectorized</span>
+                <span class="badge-pill badge-violet">DUCKDB VECTORIZED</span>
             </div>
             """, unsafe_allow_html=True)
 
             st.dataframe(query_df, use_container_width=True, height=350)
-            
             st.download_button(
                 label="📥 Export Query Result (CSV)",
                 data=query_df.to_csv(index=False),
@@ -1037,52 +1188,54 @@ LIMIT 15;
             con.close()
 
 
-# -----------------------------------------------------------------------------
-# VIEW 6: CROSS-CORRIDOR ANALYTICS
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MODULE 6: MULTI-PORT CROSS-CORRIDOR ANALYSIS
+# =============================================================================
 def render_cross_corridor(ports_df, anomaly_engine):
-    st.markdown("<div class='brand'>CORRIDOR ANALYTICS / COMPARATIVE SIGNALS</div>", unsafe_allow_html=True)
-    st.markdown("<h1 class='hero-title'>Cross-Corridor Volatility & Ranking</h1>", unsafe_allow_html=True)
-    st.markdown(
-        "<div class='hero-subtitle'>Compare activity anomalies and trade volatility across monitored countries and shipping corridors.</div>",
-        unsafe_allow_html=True,
+    st.markdown("""
+        <div class="console-masthead">
+            <div>
+                <div class="console-eyebrow">Corridor Analysis // Comparative Risk</div>
+                <div class="console-title">Strategic Corridor Volatility &amp; Congestion Ranking</div>
+                <div class="console-sub">Compare operational volatility and congestion frequencies across trading corridors.</div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
+
+    summary_df = load_port_summary()
+    section_header("01 // Gateway Ranking", "Top Congested & Disrupted Ports (2022–2024)")
+    st.dataframe(
+        summary_df[[
+            "port_name", "country", "iso3", "total_monitored_days",
+            "congestion_surge_days", "verified_disruption_days",
+            "sensor_outage_days", "avg_volatility"
+        ]],
+        use_container_width=True,
+        height=360
     )
 
-    summary = load_port_summary()
-    cols = [
-        "port_name", "country", "iso3", "total_monitored_days",
-        "congestion_surge_days", "verified_disruption_days",
-        "sensor_outage_days", "avg_volatility",
-    ]
-    available = [c for c in cols if c in summary.columns]
-    table = summary[available].sort_values("congestion_surge_days", ascending=False).head(25).copy()
-    table.columns = [c.replace("_", " ").title() for c in table.columns]
-
-    st.markdown("<div class='section-label'>PORT SIGNAL RANKING TABLE</div>", unsafe_allow_html=True)
-    st.dataframe(table, use_container_width=True, hide_index=True, height=360)
-
-    corridor = anomaly_engine.get_corridor_disruption_metrics()
-    if corridor.empty:
+    section_header("02 // Corridor Signals", "Trade Volatility & Congestion Breakdown by Country")
+    corridor_df = anomaly_engine.get_corridor_disruption_metrics()
+    if corridor_df.empty:
         st.info("No corridor metrics available.")
         return
 
-    st.markdown("<div class='section-label'>DISRUPTIONS BY COUNTRY CORRIDOR</div>", unsafe_allow_html=True)
-    fig = px.bar(
-        corridor.sort_values("total_congestion_surges", ascending=False).head(20),
+    fig_bar = px.bar(
+        corridor_df.sort_values("total_congestion_surges", ascending=False).head(20),
         x="country",
         y=["total_congestion_surges", "total_verified_disruptions", "total_sensor_outages"],
         barmode="group",
-        labels={"value": "Days", "variable": "Signal", "country": "Country"},
-        color_discrete_sequence=["#f5b84b", "#ff6b6b", "#9b8cff"],
+        template="ocean_console",
+        color_discrete_sequence=[SIGNAL_AMBER, SIGNAL_RED, SIGNAL_VIOLET],
+        labels={"value": "Impacted Days", "variable": "Signal", "country": "Country"}
     )
-    dark_layout(fig, height=420, hovermode="x unified")
-    fig.update_layout(xaxis_tickangle=-35, yaxis_title="Impacted Days", xaxis_title=None)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    fig_bar.update_layout(xaxis_tickangle=-35, yaxis_title="Signal Days", xaxis_title=None, height=420)
+    st.plotly_chart(fig_bar, use_container_width=True)
 
 
-# -----------------------------------------------------------------------------
-# MAIN DISPATCHER
-# -----------------------------------------------------------------------------
+# =============================================================================
+# MAIN ENTRYPOINT
+# =============================================================================
 def main():
     runner = get_query_runner()
     anomaly_engine = get_anomaly_engine()
@@ -1090,42 +1243,40 @@ def main():
     chokepoints_df = load_dim_chokepoints()
 
     with st.sidebar:
-        st.markdown("<div class='brand'>MARITIME PULSE</div>", unsafe_allow_html=True)
-        st.markdown("<h3 style='margin:0; font-size: 1.15rem; font-weight: 750; color: #f5f8fb;'>Operations Console</h3>", unsafe_allow_html=True)
-        st.caption("Port activity · chokepoints · disruptions · data trust")
-        st.markdown("---")
-        
+        st.markdown(f"""
+            <div style="padding: 6px 0 14px 0; border-bottom: 1px solid {LINE_GRID}; margin-bottom: 14px;">
+                <div style="font-family: {MONO_FONT}; font-size: 10px; letter-spacing: 1.6px; color: {SIGNAL_AMBER}; text-transform: uppercase; font-weight: 700;">MARITIME INTELLIGENCE</div>
+                <div style="font-family: {MONO_FONT}; font-size: 14.5px; font-weight: 700; color: {TEXT_PRIMARY}; line-height: 1.35; margin-top: 4px;">Ocean Freight Data Quality &amp; Analytics</div>
+                <div style="color: {TEXT_MUTED}; font-size: 11px; margin-top: 5px; line-height: 1.4;">Automated AIS Ingestion, SQL Window Baselines &amp; Anomaly Observability</div>
+            </div>
+        """, unsafe_allow_html=True)
+
+        st.markdown('<div class="section-eyebrow">Navigation</div>', unsafe_allow_html=True)
         view = st.radio(
-            "Navigate Intelligence Modules:",
+            "Select Intelligence Module:",
             [
-                "Global Pulse",
-                "Port Intelligence",
-                "Chokepoint Watch",
-                "Data Trust Center",
-                "DuckDB SQL Studio",
+                "Global Pulse & Fleet Radar",
+                "Port Intelligence & Forensics",
+                "Strategic Chokepoint Watch",
+                "Data Quality & Observability",
+                "DuckDB SQL Analytics Studio",
                 "Cross-Corridor Analysis",
             ],
             label_visibility="collapsed"
         )
-        
-        st.markdown("---")
-        st.markdown("<div class='section-label'>DATA LAKEHOUSE PIPELINE</div>", unsafe_allow_html=True)
-        st.markdown("• **IMF PortWatch**: Daily AIS vessel activity")
-        st.markdown("• **NGA World Port Index**: Harbor dimensions")
-        st.markdown("• **GDACS Disasters**: Crisis verification")
-        st.markdown("• **DuckDB**: Columnar SQL storage (47k rows)")
-        st.markdown("---")
-        st.caption(f"Engine: DuckDB v1.0+ · DB: {Path(DB_PATH).name}")
 
-    if view == "Global Pulse":
+        st.markdown("---")
+        st.caption(f"Storage: DuckDB v1.0+ · DB: {Path(DB_PATH).name}")
+
+    if view == "Global Pulse & Fleet Radar":
         render_global_pulse(ports_df, chokepoints_df, runner)
-    elif view == "Port Intelligence":
+    elif view == "Port Intelligence & Forensics":
         render_port_intelligence(ports_df, runner)
-    elif view == "Chokepoint Watch":
+    elif view == "Strategic Chokepoint Watch":
         render_chokepoints(chokepoints_df, runner)
-    elif view == "Data Trust Center":
+    elif view == "Data Quality & Observability":
         render_data_quality(runner)
-    elif view == "DuckDB SQL Studio":
+    elif view == "DuckDB SQL Analytics Studio":
         render_sql_studio(runner)
     else:
         render_cross_corridor(ports_df, anomaly_engine)

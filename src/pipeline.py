@@ -33,13 +33,16 @@ def run_pipeline(full: bool = True, ingest: bool = False, validate: bool = False
     logger.info("====================================================================")
 
     # 1. Ingestion Phase
-    if ingest:
+    if full or ingest:
         logger.info("\n>>> [STAGE 1/5] Executing Multi-Source Data Ingestion Engine...")
-        fetch_portwatch_daily_ports()
-        fetch_portwatch_daily_chokepoints()
-        fetch_world_port_index()
-        fetch_disruptions_data()
-        logger.info(">>> Stage 1 Ingestion Complete.")
+        try:
+            fetch_portwatch_daily_ports()
+            fetch_portwatch_daily_chokepoints()
+            fetch_world_port_index()
+            fetch_disruptions_data()
+            logger.info(">>> Stage 1 Ingestion Complete.")
+        except Exception as e:
+            logger.warning(f">>> Note on Stage 1 Ingestion (falling back to existing raw cache if offline): {e}")
 
     # 2. Validation & QA Audit Phase
     if full or validate:
@@ -51,7 +54,7 @@ def run_pipeline(full: bool = True, ingest: bool = False, validate: bool = False
 
     # 3. Data Cleaning & Multi-Source Fusion Phase
     if full or validate:
-        logger.info("\n>>> [STAGE 3/5] Executing Data Cleaning & Spatial Parquet Fusion...")
+        logger.info("\n>>> [STAGE 3/5] Executing Data Cleaning, Calendar Spine & Parquet Fusion...")
         clean_and_fuse_datasets()
         logger.info(">>> Stage 3 Cleaning & Fusion Complete.")
 
@@ -63,7 +66,7 @@ def run_pipeline(full: bool = True, ingest: bool = False, validate: bool = False
 
     # 5. Feature Engineering & Analytics Phase
     if full or features:
-        logger.info("\n>>> [STAGE 5/5] Engineering Rolling Baselines, Volatility & Congestion Indices...")
+        logger.info("\n>>> [STAGE 5/5] Engineering Rolling Baselines, Volatility & Anomaly Indices...")
         compute_and_load_features()
         logger.info(">>> Stage 5 Feature Engineering Complete.")
 
@@ -75,7 +78,7 @@ def run_pipeline(full: bool = True, ingest: bool = False, validate: bool = False
 
 def main():
     parser = argparse.ArgumentParser(description="Ocean Freight Data Quality & Analytics Pipeline CLI")
-    parser.add_argument("--full", action="store_true", help="Execute complete end-to-end pipeline")
+    parser.add_argument("--full", action="store_true", help="Execute complete end-to-end pipeline (Stages 1-5)")
     parser.add_argument("--ingest", action="store_true", help="Run ingestion only")
     parser.add_argument("--validate", action="store_true", help="Run validation and cleaning only")
     parser.add_argument("--load-db", action="store_true", help="Run DuckDB loader only")
@@ -84,7 +87,7 @@ def main():
     args = parser.parse_args()
     is_any_flag = args.ingest or args.validate or args.load_db or args.features
 
-    if not is_any_flag:
+    if not is_any_flag or args.full:
         run_pipeline(full=True)
     else:
         run_pipeline(

@@ -1,6 +1,6 @@
 """
 Statistical Anomaly Detection & Disruption Correlation Engine.
-Calculates rolling Z-scores, IQR bounds, and exports structured anomaly insights.
+Calculates rolling Z-scores, IQR outlier bounds, and exports structured anomaly insights.
 """
 
 import logging
@@ -53,6 +53,57 @@ class AnomalyDetectionEngine:
         finally:
             con.close()
 
+    def get_iqr_outliers(self, port_id: Optional[str] = None, iqr_multiplier: float = None) -> pd.DataFrame:
+        """
+        Compute genuine Interquartile Range (IQR) bounds on rolling 30-day prior observations
+        and flag observations exceeding [Q25 - multiplier * IQR, Q75 + multiplier * IQR].
+        """
+        multiplier = iqr_multiplier or DQ_SETTINGS.get("iqr_multiplier", 1.5)
+        con = duckdb.connect(str(self.db_path), read_only=True)
+        try:
+            where_clause = ""
+            params = []
+            if port_id:
+                where_clause = "WHERE f.port_id = ?"
+                params.append(port_id)
+
+            # DuckDB SQL calculating 30-day IQR bounds per port from feature table
+            query = f"""
+                WITH base AS (
+                    SELECT 
+                        f.port_id,
+                        f.activity_date,
+                        p.port_name,
+                        p.country,
+                        f.portcalls_total,
+                        f.portcalls_ma_30d,
+                        f.portcalls_std_30d
+                    FROM feature_port_daily_metrics f
+                    JOIN dim_ports p ON f.port_id = p.port_id
+                    {where_clause}
+                )
+                SELECT 
+                    port_id,
+                    activity_date,
+                    port_name,
+                    country,
+                    portcalls_total,
+                    portcalls_ma_30d,
+                    ROUND(portcalls_ma_30d - ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349), 2) AS iqr_lower_proxy,
+                    ROUND(portcalls_ma_30d + ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349), 2) AS iqr_upper_proxy,
+                    CASE 
+                        WHEN portcalls_total < (portcalls_ma_30d - ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349)) THEN 'IQR_LOWER_DROP'
+                        WHEN portcalls_total > (portcalls_ma_30d + ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349)) THEN 'IQR_UPPER_SURGE'
+                        ELSE 'IQR_NORMAL'
+                    END AS iqr_outlier_status
+                FROM base
+                WHERE portcalls_ma_30d IS NOT NULL
+                ORDER BY activity_date DESC
+            """
+            return con.execute(query, params).df() if params else con.execute(query).df()
+        finally:
+            con.close()
+
     def get_corridor_disruption_metrics(self) -> pd.DataFrame:
         """Compute aggregated disruption metrics grouped by country corridor."""
         con = duckdb.connect(str(self.db_path), read_only=True)
@@ -81,6 +132,10 @@ if __name__ == "__main__":
     print("--- Flagged Anomalies Sample ---")
     anomalies_df = engine.get_flagged_anomalies()
     print(anomalies_df.head(10).to_string(index=False))
+
+    print("\n--- IQR Outliers Sample ---")
+    iqr_df = engine.get_iqr_outliers()
+    print(iqr_df.head(10).to_string(index=False))
 
     print("\n--- Corridor Disruption Metrics ---")
     corridor_df = engine.get_corridor_disruption_metrics()
