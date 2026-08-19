@@ -3,15 +3,16 @@ Unit Tests for Feature Engineering & Mathematical Correctness.
 Verifies rolling baseline independence (leakage prevention), Z-scores, and strict disruption window joins.
 """
 
-import duckdb
-import pytest
-import numpy as np
-import pandas as pd
 from pathlib import Path
 
+import duckdb
+import numpy as np
+import pandas as pd
+import pytest
+
 from config.settings import DB_PATH
-from src.features.build_features import compute_and_load_features
 from src.analytics.anomaly_detection import AnomalyDetectionEngine
+from src.features.build_features import compute_and_load_features
 
 
 def test_feature_table_exists_and_populated(sample_test_db):

@@ -2,14 +2,15 @@
 Unit and Integration Tests for Data Quality Validation & Cleaning Layer.
 """
 
-import pandas as pd
-import numpy as np
-import pytest
 from pathlib import Path
 
-from src.validation.schema_checks import SchemaValidator
-from src.cleaning.clean_pipeline import clean_and_fuse_datasets
+import numpy as np
+import pandas as pd
+import pytest
+
 from config.settings import INTERIM_DATA_DIR, RAW_DATA_DIR
+from src.cleaning.clean_pipeline import clean_and_fuse_datasets
+from src.validation.schema_checks import SchemaValidator
 
 
 def test_schema_validator_mandatory_columns():

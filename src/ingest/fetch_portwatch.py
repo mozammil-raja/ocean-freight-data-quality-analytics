@@ -4,22 +4,24 @@ Pulls daily port activity and chokepoint transit volumes for focal strategic tra
 """
 
 import logging
+import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+
 import pandas as pd
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from config.settings import (
-    PORTWATCH_DAILY_PORTS_URL,
+    API_BACKOFF_FACTOR,
+    API_BATCH_SIZE,
+    API_MAX_RETRIES,
+    API_TIMEOUT_SECONDS,
     PORTWATCH_DAILY_CHOKEPOINTS_URL,
+    PORTWATCH_DAILY_PORTS_URL,
     RAW_DATA_DIR,
     TARGET_PORTS,
-    API_BATCH_SIZE,
-    API_TIMEOUT_SECONDS,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -27,12 +29,12 @@ logger = logging.getLogger(__name__)
 
 
 @retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=6),
+    stop=stop_after_attempt(API_MAX_RETRIES),
+    wait=wait_exponential(multiplier=API_BACKOFF_FACTOR, min=2, max=10),
     retry=retry_if_exception_type((requests.RequestException, ConnectionError, TimeoutError)),
     reraise=True,
 )
-def _fetch_arcgis_batch(url: str, where_clause: str, offset: int, limit: int) -> Dict:
+def _fetch_arcgis_batch(url: str, where_clause: str, offset: int, limit: int) -> dict:
     """Fetch a single paginated batch from ArcGIS FeatureServer."""
     params = {
         "where": where_clause,
@@ -47,11 +49,30 @@ def _fetch_arcgis_batch(url: str, where_clause: str, offset: int, limit: int) ->
     return response.json()
 
 
+def _has_more_records(payload: dict, batch_size: int, current_batch_features: list[dict]) -> bool:
+    """
+    Safely determine whether additional paginated records remain.
+    Uses ArcGIS 'exceededTransferLimit' metadata flag when available,
+    otherwise compares the current batch feature count against the requested limit.
+    """
+    if payload.get("exceededTransferLimit", False):
+        return True
+    # Some ArcGIS FeatureServers don't set exceededTransferLimit; fall back
+    # to comparing returned count against the requested batch limit.
+    return len(current_batch_features) >= batch_size
+
+
+def _extract_features(payload: dict) -> list[dict]:
+    """Safely extract feature attributes from an ArcGIS JSON response."""
+    features = payload.get("features", [])
+    return [item.get("attributes", {}) for item in features if isinstance(item, dict)]
+
+
 def fetch_portwatch_daily_ports(
-    target_ports: Optional[List[Dict]] = None,
+    target_ports: list[dict] | None = None,
     start_year: int = 2022,
     end_year: int = 2024,
-    output_path: Optional[Path] = None,
+    output_path: Path | None = None,
 ) -> pd.DataFrame:
     """
     Fetch daily port calls and trade metrics for focal ports + strategic corridors (2022-2024).
@@ -66,7 +87,7 @@ def fetch_portwatch_daily_ports(
 
     port_ids = [p["portid"] for p in target_ports]
     port_ids_str = ", ".join([f"'{pid}'" for pid in port_ids])
-    
+
     # Query all Indian ports (full national corridor) PLUS all focal global hub ports
     where_clause = f"(ISO3 = 'IND' OR portid IN ({port_ids_str})) AND year >= {start_year} AND year <= {end_year}"
     logger.info(f"Querying PortWatch Daily Ports: {where_clause}")
@@ -85,18 +106,15 @@ def fetch_portwatch_daily_ports(
             logger.error(f"Error fetching batch at offset {offset}: {e}")
             break
 
-        features = payload.get("features", [])
+        features = _extract_features(payload)
         if not features:
             logger.info("No more records returned from API.")
             break
 
-        for item in features:
-            attrs = item.get("attributes", {})
-            all_records.append(attrs)
-
+        all_records.extend(features)
         logger.info(f"Fetched {len(features)} records. Total: {len(all_records)}")
 
-        if len(features) < batch_size and not payload.get("exceededTransferLimit", False):
+        if not _has_more_records(payload, batch_size, features):
             break
 
         offset += len(features)
@@ -123,7 +141,7 @@ def fetch_portwatch_daily_ports(
 def fetch_portwatch_daily_chokepoints(
     start_year: int = 2022,
     end_year: int = 2024,
-    output_path: Optional[Path] = None,
+    output_path: Path | None = None,
 ) -> pd.DataFrame:
     """Fetch daily transit calls and volume across major maritime chokepoints."""
     if output_path is None:
@@ -147,17 +165,15 @@ def fetch_portwatch_daily_chokepoints(
             logger.error(f"Error fetching chokepoints at offset {offset}: {e}")
             break
 
-        features = payload.get("features", [])
+        features = _extract_features(payload)
         if not features:
             break
 
-        for item in features:
-            attrs = item.get("attributes", {})
-            all_records.append(attrs)
+        all_records.extend(features)
 
         logger.info(f"Fetched {len(features)} chokepoint records. Total: {len(all_records)}")
 
-        if len(features) < batch_size and not payload.get("exceededTransferLimit", False):
+        if not _has_more_records(payload, batch_size, features):
             break
 
         offset += len(features)

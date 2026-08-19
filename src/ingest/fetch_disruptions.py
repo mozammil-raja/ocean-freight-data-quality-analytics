@@ -6,25 +6,61 @@ Pulls official natural disasters and geopolitical disruption events from both:
 """
 
 import logging
+import sys
 from pathlib import Path
-from typing import Optional
+
 import pandas as pd
 import requests
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from config.settings import (
-    RAW_DATA_DIR,
+    API_BACKOFF_FACTOR,
+    API_BATCH_SIZE,
+    API_MAX_RETRIES,
     API_TIMEOUT_SECONDS,
+    GDACS_EVENTS_API_URL,
     PORTWATCH_DISRUPTIONS_URL,
-    GDACS_EVENTS_API_URL
+    RAW_DATA_DIR,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def fetch_gdacs_events(output_path: Optional[Path] = None) -> pd.DataFrame:
+@retry(
+    stop=stop_after_attempt(API_MAX_RETRIES),
+    wait=wait_exponential(multiplier=API_BACKOFF_FACTOR, min=2, max=10),
+    retry=retry_if_exception_type((requests.RequestException, ConnectionError, TimeoutError)),
+    reraise=True,
+)
+def _fetch_arcgis_batch(url: str, params: dict) -> dict:
+    """Fetch a single paginated batch from ArcGIS FeatureServer with retry."""
+    resp = requests.get(url, params=params, timeout=API_TIMEOUT_SECONDS)
+    resp.raise_for_status()
+    return resp.json()
+
+
+@retry(
+    stop=stop_after_attempt(API_MAX_RETRIES),
+    wait=wait_exponential(multiplier=API_BACKOFF_FACTOR, min=2, max=10),
+    retry=retry_if_exception_type((requests.RequestException, ConnectionError, TimeoutError)),
+    reraise=True,
+)
+def _fetch_gdacs_json(url: str) -> dict:
+    """Fetch GDACS API JSON with proper timeout and retry semantics."""
+    resp = requests.get(url, headers={"Accept": "application/json"}, timeout=API_TIMEOUT_SECONDS)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _extract_features(payload: dict) -> list[dict]:
+    """Safely extract feature attributes from an ArcGIS JSON response."""
+    features = payload.get("features", [])
+    return [f.get("attributes", {}) for f in features if isinstance(f, dict)]
+
+
+def fetch_gdacs_events(output_path: Path | None = None) -> pd.DataFrame:
     """
     Fetch genuine natural disaster events (cyclones, floods, earthquakes) from the GDACS API.
     """
@@ -36,34 +72,37 @@ def fetch_gdacs_events(output_path: Optional[Path] = None) -> pd.DataFrame:
 
     records = []
     try:
-        resp = requests.get(
-            GDACS_EVENTS_API_URL,
-            headers={"Accept": "application/json"},
-            timeout=API_TIMEOUT_SECONDS
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            features = data.get("features", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            for item in features:
-                props = item.get("properties", item) if isinstance(item, dict) else {}
-                geom = item.get("geometry", {}) if isinstance(item, dict) else {}
-                coords = geom.get("coordinates", [None, None]) if isinstance(geom, dict) else [None, None]
+        data = _fetch_gdacs_json(GDACS_EVENTS_API_URL)
+        features = data.get("features", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        for item in features:
+            props = item.get("properties", item) if isinstance(item, dict) else {}
+            geom = item.get("geometry", {}) if isinstance(item, dict) else {}
+            coords = geom.get("coordinates", [None, None]) if isinstance(geom, dict) else [None, None]
 
-                records.append({
-                    "event_id": f"GDACS_{props.get('eventid', props.get('id', ''))}",
-                    "event_type": props.get("eventtype", props.get("type", "Disaster")),
-                    "event_name": props.get("eventname", props.get("name", "Natural Disaster")),
-                    "severity": props.get("alertlevel", props.get("severity", "Medium")),
-                    "date_start": pd.to_datetime(props.get("fromdate", props.get("datemodified")), errors="coerce").strftime("%Y-%m-%d") if props.get("fromdate") or props.get("datemodified") else None,
-                    "date_end": pd.to_datetime(props.get("todate"), errors="coerce").strftime("%Y-%m-%d") if props.get("todate") else None,
-                    "country": props.get("country", props.get("iso3", "")),
-                    "latitude": coords[1] if len(coords) > 1 else None,
-                    "longitude": coords[0] if len(coords) > 0 else None,
-                    "source": "GDACS"
-                })
-            logger.info(f"Successfully fetched {len(records)} events from GDACS.")
-        else:
-            logger.warning(f"GDACS API returned status code {resp.status_code}.")
+            records.append({
+                "event_id": f"GDACS_{props.get('eventid', props.get('id', ''))}",
+                "event_type": props.get("eventtype", props.get("type", "Disaster")),
+                "event_name": props.get("eventname", props.get("name", "Natural Disaster")),
+                "severity": props.get("alertlevel", props.get("severity", "Medium")),
+                "date_start": (
+                    pd.to_datetime(
+                        props.get("fromdate", props.get("datemodified")),
+                        errors="coerce"
+                    ).strftime("%Y-%m-%d")
+                    if props.get("fromdate") or props.get("datemodified")
+                    else None
+                ),
+                "date_end": (
+                    pd.to_datetime(props.get("todate"), errors="coerce").strftime("%Y-%m-%d")
+                    if props.get("todate")
+                    else None
+                ),
+                "country": props.get("country", props.get("iso3", "")),
+                "latitude": coords[1] if len(coords) > 1 else None,
+                "longitude": coords[0] if len(coords) > 0 else None,
+                "source": "GDACS",
+            })
+        logger.info(f"Successfully fetched {len(records)} events from GDACS.")
     except Exception as e:
         logger.warning(f"Note on GDACS fetch (using cached/fallback if offline): {e}")
 
@@ -74,7 +113,7 @@ def fetch_gdacs_events(output_path: Optional[Path] = None) -> pd.DataFrame:
     return df
 
 
-def fetch_disruptions_data(output_path: Optional[Path] = None) -> pd.DataFrame:
+def fetch_disruptions_data(output_path: Path | None = None) -> pd.DataFrame:
     """
     Fetch all historical & active disruption events with port associations from PortWatch and GDACS.
     """
@@ -86,7 +125,7 @@ def fetch_disruptions_data(output_path: Optional[Path] = None) -> pd.DataFrame:
 
     records = []
     offset = 0
-    batch_size = 2000
+    batch_size = API_BATCH_SIZE
 
     while True:
         params = {
@@ -98,17 +137,14 @@ def fetch_disruptions_data(output_path: Optional[Path] = None) -> pd.DataFrame:
             "resultRecordCount": batch_size,
         }
         try:
-            resp = requests.get(PORTWATCH_DISRUPTIONS_URL, params=params, timeout=API_TIMEOUT_SECONDS)
-            resp.raise_for_status()
-            data = resp.json()
-            features = data.get("features", [])
+            data = _fetch_arcgis_batch(PORTWATCH_DISRUPTIONS_URL, params)
+            features = _extract_features(data)
             if not features:
                 break
-            for f in features:
-                records.append(f["attributes"])
+            records.extend(features)
 
             logger.info(f"Fetched {len(features)} disruption records. Total: {len(records)}")
-            if len(features) < batch_size and not data.get("exceededTransferLimit", False):
+            if not data.get("exceededTransferLimit", False) and len(features) < batch_size:
                 break
             offset += len(features)
         except Exception as e:

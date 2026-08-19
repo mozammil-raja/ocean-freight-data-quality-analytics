@@ -4,12 +4,12 @@ Executes version-controlled .sql analytics files against shipment_analytics.db.
 """
 
 import logging
+import sys
 from pathlib import Path
-from typing import Dict, Optional
+
 import duckdb
 import pandas as pd
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from config.settings import DB_PATH
 

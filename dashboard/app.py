@@ -15,8 +15,6 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(PROJECT_ROOT))
 
-import duckdb
-import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -24,8 +22,8 @@ import plotly.io as pio
 import streamlit as st
 
 from config.settings import DB_PATH
-from src.analytics.run_queries import AnalyticsQueryRunner
 from src.analytics.anomaly_detection import AnomalyDetectionEngine
+from src.analytics.run_queries import AnalyticsQueryRunner
 
 # ======================================================================
 # DESIGN TOKENS & PALETTE
@@ -548,7 +546,7 @@ def render_global_pulse(ports_df, chokepoints_df, runner):
     with k1:
         readout_card("Monitored Hubs", f"{total_ports:,} Ports", "global AIS coverage", "cyan")
     with k2:
-        readout_card("Active Signals", f"{anomalies:,} Ports", "abnormal threshold flags", "amber" if anomalies else "green")
+        readout_card("Active Signals", f"{anomalies:,} Ports", f"{disruptions} verified crisis", "amber" if anomalies else "green")
     with k3:
         readout_card("Congestion Surges", f"{surges:,} Ports", "Z-Score > 2.5 baseline", "amber" if surges else "green")
     with k4:
@@ -570,7 +568,7 @@ def render_global_pulse(ports_df, chokepoints_df, runner):
     map_col, side_col = st.columns([2.7, 1], gap="large")
     with map_col:
         section_header("01 // Geospatial Fleet Radar", "Monitored Gateway Ports & Density Nodes")
-        
+
         # High-Resolution Carto Dark-Matter Vector Mapbox
         fig_map = px.scatter_mapbox(
             map_df,
@@ -700,7 +698,7 @@ def render_port_intelligence(ports_df, runner):
     with c3:
         readout_card("Flow Deviation", f"{latest['congestion_index']:+.1f}%", "vs expected baseline", "amber" if abs(latest['congestion_index']) > 20 else "green")
     with c4:
-        readout_card("Surges / Outages", f"{surge_days} / {outage_days}", "Z > 2.5 / zero drops", "amber" if surge_days else "neutral")
+        readout_card("Surge / Crisis / Drops", f"{surge_days} / {disruption_days} / {outage_days}", "surge / crisis / drop", "amber" if (surge_days or disruption_days) else "neutral")
     with c5:
         dot_color, label = status_for_anomaly(latest["anomaly_category"])
         readout_card("Current State", label, "latest observation", dot_color)
@@ -1037,7 +1035,7 @@ def render_data_quality(runner):
                 ["CRITICAL", "HIGH", "WARNING", "MEDIUM", "LOW"],
                 default=["CRITICAL", "HIGH", "WARNING"],
             )
-        
+
         if not severity_filter:
             st.info("Select at least one severity level.")
             return
@@ -1160,7 +1158,7 @@ LIMIT 15;
     with col_btn1:
         run_btn = st.button("▶ Run SQL Query", type="primary", use_container_width=True)
 
-    if run_btn or sql_input:
+    if run_btn:
         con = runner.get_connection()
         try:
             start_time = time.time()

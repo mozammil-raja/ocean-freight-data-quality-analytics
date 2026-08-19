@@ -13,14 +13,13 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(PROJECT_ROOT))
 
-from src.ingest.fetch_portwatch import fetch_portwatch_daily_ports, fetch_portwatch_daily_chokepoints
-from src.ingest.fetch_port_index import fetch_world_port_index
-from src.ingest.fetch_disruptions import fetch_disruptions_data
-from src.validation.data_quality_report import DataQualityAuditor, generate_markdown_dq_report
 from src.cleaning.clean_pipeline import clean_and_fuse_datasets
 from src.db.load_to_db import init_and_load_db
 from src.features.build_features import compute_and_load_features
-from src.analytics.run_queries import AnalyticsQueryRunner
+from src.ingest.fetch_disruptions import fetch_disruptions_data
+from src.ingest.fetch_port_index import fetch_world_port_index
+from src.ingest.fetch_portwatch import fetch_portwatch_daily_chokepoints, fetch_portwatch_daily_ports
+from src.validation.data_quality_report import DataQualityAuditor, generate_markdown_dq_report
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("OceanFreightPipeline")

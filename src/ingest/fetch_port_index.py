@@ -4,25 +4,47 @@ Ingests spatial coordinates, LOCODEs, country metadata, and vessel capacities fo
 """
 
 import logging
+import sys
 from pathlib import Path
-from typing import Optional
+
 import pandas as pd
 import requests
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-from config.settings import RAW_DATA_DIR, API_TIMEOUT_SECONDS
+from config.settings import (
+    API_BACKOFF_FACTOR,
+    API_BATCH_SIZE,
+    API_MAX_RETRIES,
+    API_TIMEOUT_SECONDS,
+    PORTWATCH_PORTS_DB_URL,
+    RAW_DATA_DIR,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-PORTWATCH_PORTS_DB_URL = (
-    "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/ArcGIS/rest/services/"
-    "PortWatch_ports_database/FeatureServer/0/query"
+
+@retry(
+    stop=stop_after_attempt(API_MAX_RETRIES),
+    wait=wait_exponential(multiplier=API_BACKOFF_FACTOR, min=2, max=10),
+    retry=retry_if_exception_type((requests.RequestException, ConnectionError, TimeoutError)),
+    reraise=True,
 )
+def _fetch_arcgis_batch(url: str, params: dict) -> dict:
+    """Fetch a single paginated batch from ArcGIS FeatureServer with retry."""
+    resp = requests.get(url, params=params, timeout=API_TIMEOUT_SECONDS)
+    resp.raise_for_status()
+    return resp.json()
 
 
-def fetch_world_port_index(output_path: Optional[Path] = None) -> pd.DataFrame:
+def _extract_features(payload: dict) -> list[dict]:
+    """Safely extract feature attributes from an ArcGIS JSON response."""
+    features = payload.get("features", [])
+    return [f.get("attributes", {}) for f in features if isinstance(f, dict)]
+
+
+def fetch_world_port_index(output_path: Path | None = None) -> pd.DataFrame:
     """
     Fetch complete metadata for all 2,065+ global ports from PortWatch/World Port Index.
     """
@@ -34,7 +56,7 @@ def fetch_world_port_index(output_path: Optional[Path] = None) -> pd.DataFrame:
 
     records = []
     offset = 0
-    batch_size = 2000
+    batch_size = API_BATCH_SIZE
 
     while True:
         params = {
@@ -46,17 +68,14 @@ def fetch_world_port_index(output_path: Optional[Path] = None) -> pd.DataFrame:
             "resultRecordCount": batch_size,
         }
         try:
-            resp = requests.get(PORTWATCH_PORTS_DB_URL, params=params, timeout=API_TIMEOUT_SECONDS)
-            resp.raise_for_status()
-            data = resp.json()
-            features = data.get("features", [])
+            data = _fetch_arcgis_batch(PORTWATCH_PORTS_DB_URL, params)
+            features = _extract_features(data)
             if not features:
                 break
-            for f in features:
-                records.append(f["attributes"])
+            records.extend(features)
 
             logger.info(f"Fetched {len(features)} port metadata records. Total: {len(records)}")
-            if len(features) < batch_size and not data.get("exceededTransferLimit", False):
+            if not data.get("exceededTransferLimit", False) and len(features) < batch_size:
                 break
             offset += len(features)
         except Exception as e:

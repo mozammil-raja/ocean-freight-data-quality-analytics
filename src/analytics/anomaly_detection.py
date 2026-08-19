@@ -1,16 +1,15 @@
 """
 Statistical Anomaly Detection & Disruption Correlation Engine.
-Calculates rolling Z-scores, IQR outlier bounds, and exports structured anomaly insights.
+Calculates rolling Z-scores, real rolling IQR outlier bounds, and exports structured anomaly insights.
 """
 
 import logging
+import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+
 import duckdb
-import numpy as np
 import pandas as pd
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from config.settings import DB_PATH, DQ_SETTINGS
 
@@ -22,7 +21,7 @@ class AnomalyDetectionEngine:
     def __init__(self, db_path: Path = None):
         self.db_path = db_path or DB_PATH
 
-    def get_flagged_anomalies(self, port_id: Optional[str] = None) -> pd.DataFrame:
+    def get_flagged_anomalies(self, port_id: str | None = None) -> pd.DataFrame:
         """Fetch all classified anomalous days with disruption context."""
         con = duckdb.connect(str(self.db_path), read_only=True)
         try:
@@ -53,10 +52,15 @@ class AnomalyDetectionEngine:
         finally:
             con.close()
 
-    def get_iqr_outliers(self, port_id: Optional[str] = None, iqr_multiplier: float = None) -> pd.DataFrame:
+    def get_iqr_outliers(self, port_id: str | None = None, iqr_multiplier: float = None) -> pd.DataFrame:
         """
         Compute genuine Interquartile Range (IQR) bounds on rolling 30-day prior observations
-        and flag observations exceeding [Q25 - multiplier * IQR, Q75 + multiplier * IQR].
+        using real rolling quartiles (Q25 / Q75), and flag observations exceeding the bounds.
+
+        This implements the statistical IQR method rather than a normal approximation:
+          IQR = Q75(prior 30d) - Q25(prior 30d)
+          Lower = Q25 - k * IQR
+          Upper = Q75 + k * IQR
         """
         multiplier = iqr_multiplier or DQ_SETTINGS.get("iqr_multiplier", 1.5)
         con = duckdb.connect(str(self.db_path), read_only=True)
@@ -67,7 +71,8 @@ class AnomalyDetectionEngine:
                 where_clause = "WHERE f.port_id = ?"
                 params.append(port_id)
 
-            # DuckDB SQL calculating 30-day IQR bounds per port from feature table
+            # DuckDB SQL computing real rolling 30-day quartiles per port from fact_port_daily.
+            # Uses ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING (leakage-free).
             query = f"""
                 WITH base AS (
                     SELECT 
@@ -77,7 +82,18 @@ class AnomalyDetectionEngine:
                         p.country,
                         f.portcalls_total,
                         f.portcalls_ma_30d,
-                        f.portcalls_std_30d
+                        f.portcalls_std_30d,
+                        -- Real 30-day rolling Q1/Q3 computed over PRIOR rows only
+                        quantile_cont(f.portcalls_total, 0.25) OVER (
+                            PARTITION BY f.port_id
+                            ORDER BY f.activity_date
+                            ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING
+                        ) AS q25_raw,
+                        quantile_cont(f.portcalls_total, 0.75) OVER (
+                            PARTITION BY f.port_id
+                            ORDER BY f.activity_date
+                            ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING
+                        ) AS q75_raw
                     FROM feature_port_daily_metrics f
                     JOIN dim_ports p ON f.port_id = p.port_id
                     {where_clause}
@@ -89,15 +105,16 @@ class AnomalyDetectionEngine:
                     country,
                     portcalls_total,
                     portcalls_ma_30d,
-                    ROUND(portcalls_ma_30d - ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349), 2) AS iqr_lower_proxy,
-                    ROUND(portcalls_ma_30d + ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349), 2) AS iqr_upper_proxy,
+                    ROUND(COALESCE(q25_raw, portcalls_ma_30d), 2) AS iqr_lower_proxy,
+                    ROUND(COALESCE(q75_raw, portcalls_ma_30d), 2) AS iqr_upper_proxy,
                     CASE 
-                        WHEN portcalls_total < (portcalls_ma_30d - ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349)) THEN 'IQR_LOWER_DROP'
-                        WHEN portcalls_total > (portcalls_ma_30d + ({multiplier} * COALESCE(portcalls_std_30d, 0) * 1.349)) THEN 'IQR_UPPER_SURGE'
+                        WHEN portcalls_total < (COALESCE(q25_raw, portcalls_ma_30d) - ({multiplier} * (COALESCE(q75_raw, portcalls_ma_30d) - COALESCE(q25_raw, portcalls_ma_30d))))
+                        THEN 'IQR_LOWER_DROP'
+                        WHEN portcalls_total > (COALESCE(q75_raw, portcalls_ma_30d) + ({multiplier} * (COALESCE(q75_raw, portcalls_ma_30d) - COALESCE(q25_raw, portcalls_ma_30d))))
+                        THEN 'IQR_UPPER_SURGE'
                         ELSE 'IQR_NORMAL'
                     END AS iqr_outlier_status
                 FROM base
-                WHERE portcalls_ma_30d IS NOT NULL
                 ORDER BY activity_date DESC
             """
             return con.execute(query, params).df() if params else con.execute(query).df()

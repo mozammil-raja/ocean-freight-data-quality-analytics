@@ -3,13 +3,14 @@ Pytest Fixtures and Mock Environment for Ocean Freight Analytics Test Suite.
 Ensures tests run reliably both against local live databases and on fresh repository clones.
 """
 
+import sys
 import tempfile
 from pathlib import Path
+
 import duckdb
 import pandas as pd
 import pytest
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from config.settings import DB_PATH, PROJECT_ROOT
 

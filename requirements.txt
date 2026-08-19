@@ -20,3 +20,5 @@ pydeck==0.9.3
 
 # Quality Assurance, Linting & Testing
 pytest==9.1.1
+ruff==0.14.7
+mypy==1.16.0

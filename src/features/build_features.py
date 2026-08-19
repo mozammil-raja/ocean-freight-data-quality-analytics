@@ -6,13 +6,14 @@ using high-performance DuckDB SQL window functions.
 """
 
 import logging
+import sys
 from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-from config.settings import DB_PATH, DQ_SETTINGS
+from config.settings import DB_PATH
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)

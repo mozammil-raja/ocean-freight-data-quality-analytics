@@ -253,18 +253,29 @@ pip install -r requirements.txt
 ### 2. Execute End-to-End Pipeline
 ```bash
 python -m src.pipeline --full
+# or with Makefile:
+make run
 ```
-*Executes Ingestion $\rightarrow$ QA Validation $\rightarrow$ Parquet Spine Fusion $\rightarrow$ DuckDB Loading $\rightarrow$ SQL Feature Engineering in **~6 seconds**.*
+*Executes Ingestion $\rightarrow$ QA Validation $\rightarrow$ Parquet Spine Fusion $\rightarrow$ DuckDB Loading $\rightarrow$ SQL Feature Engineering in seconds (fast with local cache/offline mode).*
 
 ### 3. Run Automated Pytest Suite
 ```bash
 pytest -v
+# or with Makefile:
+make test
+# plus linting & type checking:
+make lint
+make typecheck
 ```
 
 ### 4. Launch Streamlit Telemetry Dashboard
 ```bash
 streamlit run dashboard/app.py
+# or with Makefile:
+make dashboard
 ```
+
+> 📐 **Architecture**: See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for a complete end-to-end system flow, statistical formulations, and anomaly classification taxonomy.
 
 ---
 

@@ -6,18 +6,15 @@ and classifies genuine disruptions vs sensor outages.
 """
 
 import logging
+import sys
 from pathlib import Path
-from typing import Dict, Tuple
+
 import duckdb
 import numpy as np
 import pandas as pd
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-from config.settings import (
-    RAW_DATA_DIR, DOCS_DIR, DQ_SETTINGS,
-    PORTS_DAILY_CSV, PORTS_META_CSV, DISRUPTIONS_CSV
-)
+from config.settings import DISRUPTIONS_CSV, DOCS_DIR, DQ_SETTINGS, PORTS_DAILY_CSV, RAW_DATA_DIR
 from src.validation.schema_checks import SchemaValidator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -36,7 +33,7 @@ class DataQualityAuditor:
         self.raw_data_dir = raw_data_dir or RAW_DATA_DIR
         self.validator = SchemaValidator()
 
-    def run_full_audit(self) -> Tuple[pd.DataFrame, Dict]:
+    def run_full_audit(self) -> tuple[pd.DataFrame, dict]:
         """
         Execute comprehensive QA suite across raw files:
         1. Schema integrity & type enforcement
@@ -136,7 +133,7 @@ class DataQualityAuditor:
         # Check 4: Statistical Anomaly & Disruption Cross-Validation
         # ---------------------------------------------------------
         logger.info("Running Check 4: Statistical Anomaly Detection (No Data Leakage)...")
-        
+
         df_clean = df_ports.drop_duplicates(subset=["portid", "date"]).copy()
         df_clean["date_dt"] = pd.to_datetime(df_clean["date"])
         df_clean = df_clean.sort_values(by=["portid", "date_dt"])
@@ -186,7 +183,7 @@ class DataQualityAuditor:
             curr_dt = row["date_dt"]
             curr_pid = row["portid"]
             curr_iso = str(row.get("ISO3", ""))
-            
+
             # Exact tokenized match or country match (never match on empty)
             matching_event = None
             for evt in disruption_windows:
@@ -241,7 +238,7 @@ class DataQualityAuditor:
         return audit_df, metrics_summary
 
 
-def generate_markdown_dq_report(audit_df: pd.DataFrame, summary: Dict, output_path: Path = None):
+def generate_markdown_dq_report(audit_df: pd.DataFrame, summary: dict, output_path: Path = None):
     """
     Render executive Markdown report summarizing data quality health.
     """

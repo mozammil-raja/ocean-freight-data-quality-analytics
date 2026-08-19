@@ -3,10 +3,11 @@ Integration Tests for SQL Analytics Queries.
 Ensures all .sql files in src/analytics/queries/ execute cleanly against the analytics database.
 """
 
-import duckdb
-import pytest
-import pandas as pd
 from pathlib import Path
+
+import duckdb
+import pandas as pd
+import pytest
 
 from config.settings import DB_PATH
 from src.analytics.run_queries import AnalyticsQueryRunner

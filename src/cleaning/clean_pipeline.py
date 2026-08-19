@@ -6,14 +6,13 @@ into optimized Parquet datasets.
 """
 
 import logging
-from pathlib import Path
-from typing import Tuple
-import pandas as pd
-import numpy as np
-
 import sys
+from pathlib import Path
+
+import pandas as pd
+
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-from config.settings import RAW_DATA_DIR, INTERIM_DATA_DIR, DEFAULT_START_DATE, DEFAULT_END_DATE
+from config.settings import DEFAULT_END_DATE, DEFAULT_START_DATE, INTERIM_DATA_DIR, RAW_DATA_DIR
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -34,7 +33,7 @@ def clean_and_fuse_datasets(
     raw_meta_path: Path = None,
     raw_disruptions_path: Path = None,
     output_dir: Path = None,
-) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
     Execute full data cleaning, calendar-spine normalization, and spatial/event fusion.
     Saves clean interim Parquet files into data/interim/.
@@ -74,7 +73,7 @@ def clean_and_fuse_datasets(
     # 3. Build Continuous Daily Calendar Spine Per Port (Preventing row-window vs date-gap distortion)
     logger.info("Constructing complete daily calendar spine per port...")
     port_meta_lookup = df_ports.groupby("portid").first().reset_index()
-    
+
     min_date = df_ports["date"].min() or DEFAULT_START_DATE
     max_date = df_ports["date"].max() or DEFAULT_END_DATE
     all_dates = pd.date_range(min_date, max_date, freq="D").strftime("%Y-%m-%d")
@@ -120,7 +119,7 @@ def clean_and_fuse_datasets(
         ]
         available_meta_cols = [c for c in meta_cols_to_keep if c in df_meta.columns]
         df_meta_clean = df_meta[available_meta_cols].drop_duplicates(subset=["portid"]).copy()
-        
+
         df_fused_ports = pd.merge(
             df_spined_ports,
             df_meta_clean,
@@ -136,7 +135,7 @@ def clean_and_fuse_datasets(
         df_choke["date"] = pd.to_datetime(df_choke["date"], errors="coerce").dt.strftime("%Y-%m-%d")
         df_choke = df_choke.dropna(subset=["portid", "date"])
         df_choke = df_choke.drop_duplicates(subset=["portid", "date"], keep="first").copy()
-        
+
         choke_metric_cols = [c for c in df_choke.columns if c.startswith("n_") or c in ["transit_calls", "import", "export"]]
         for col in choke_metric_cols:
             df_choke[col] = pd.to_numeric(df_choke[col], errors="coerce").fillna(0).clip(lower=0)

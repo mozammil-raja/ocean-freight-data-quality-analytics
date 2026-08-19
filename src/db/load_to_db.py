@@ -4,16 +4,17 @@ Initializes relational schemas and bulk loads cleaned interim datasets into ship
 """
 
 import logging
+import sys
 from pathlib import Path
+
 import duckdb
 import pandas as pd
 
-import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from config.settings import (
     DB_PATH,
-    RAW_DATA_DIR,
     INTERIM_DATA_DIR,
+    RAW_DATA_DIR,
 )
 from src.validation.data_quality_report import DataQualityAuditor
 
@@ -144,7 +145,7 @@ def init_and_load_db(db_path: Path = None) -> duckdb.DuckDBPyConnection:
                 CAST(COALESCE(export_tanker, 0) AS DOUBLE) AS export_tanker,
                 CAST(COALESCE(export_cargo, 0) AS DOUBLE) AS export_cargo,
                 CAST(COALESCE(export, 0) AS DOUBLE) AS export_total
-            FROM read_parquet('{fused_ports_path}')
+            FROM read_parquet('{fused_ports_path.as_posix()}')
             QUALIFY ROW_NUMBER() OVER (PARTITION BY portid, date ORDER BY date) = 1
         """)
         fact_port_count = con.execute("SELECT COUNT(*) FROM fact_port_daily").fetchone()[0]
@@ -173,7 +174,7 @@ def init_and_load_db(db_path: Path = None) -> duckdb.DuckDBPyConnection:
                 CAST(COALESCE(n_cargo, 0) AS INTEGER) AS transit_cargo,
                 CAST(COALESCE(n_total, 0) AS INTEGER) AS transit_total,
                 CAST(COALESCE(capacity, 0) AS DOUBLE) AS capacity_total
-            FROM read_parquet('{fused_choke_path}')
+            FROM read_parquet('{fused_choke_path.as_posix()}')
             QUALIFY ROW_NUMBER() OVER (PARTITION BY portid, date ORDER BY date) = 1
         """)
         fact_choke_count = con.execute("SELECT COUNT(*) FROM fact_chokepoints_daily").fetchone()[0]
@@ -202,7 +203,7 @@ def init_and_load_db(db_path: Path = None) -> duckdb.DuckDBPyConnection:
                 CAST(COALESCE(n_affectedports, 1) AS INTEGER) AS n_affected_ports,
                 affectedpopulation AS affected_population,
                 htmldescription AS description
-            FROM read_parquet('{fused_disrupt_path}')
+            FROM read_parquet('{fused_disrupt_path.as_posix()}')
             WHERE eventid IS NOT NULL AND fromdate IS NOT NULL
             QUALIFY ROW_NUMBER() OVER (PARTITION BY eventid ORDER BY fromdate) = 1
         """)

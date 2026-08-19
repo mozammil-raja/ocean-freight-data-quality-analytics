@@ -5,9 +5,8 @@ Enforces type constraints, foreign key linkage, date integrity, and metric range
 
 import logging
 from pathlib import Path
-from typing import Dict, List, Tuple
+
 import pandas as pd
-import numpy as np
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -34,7 +33,7 @@ class SchemaValidator:
             set(ports_meta_df["portid"].unique()) if ports_meta_df is not None and "portid" in ports_meta_df.columns else set()
         )
 
-    def validate_schema(self, df: pd.DataFrame) -> Tuple[bool, List[Dict]]:
+    def validate_schema(self, df: pd.DataFrame) -> tuple[bool, list[dict]]:
         """
         Execute full schema validation suite on the daily dataset.
         Returns (is_valid: bool, issues: List[Dict]).
@@ -126,7 +125,7 @@ class SchemaValidator:
         is_valid = len([i for i in issues if i["severity"] == "CRITICAL"]) == 0
         return is_valid, issues
 
-    def validate_all_raw_files(self, raw_data_dir: Path) -> List[Dict]:
+    def validate_all_raw_files(self, raw_data_dir: Path) -> list[dict]:
         """Validate all raw CSV files in the target data directory."""
         all_issues = []
         ports_path = raw_data_dir / "portwatch_daily.csv"
@@ -146,7 +145,6 @@ class SchemaValidator:
 
 
 if __name__ == "__main__":
-    import os
     ports_path = Path("data/raw/portwatch_daily.csv")
     meta_path = Path("data/raw/portwatch_ports_meta.csv")
 
