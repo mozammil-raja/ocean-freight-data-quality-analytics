@@ -36,3 +36,5 @@ jobs:
       - name: Run Pytest Suite
         run: |
           python -m pytest -v
+        env:
+          PYTHONPATH: .

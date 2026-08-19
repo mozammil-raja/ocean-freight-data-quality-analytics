@@ -90,12 +90,23 @@ def test_calendar_spine_generation(tmp_path):
     assert fused_df.loc[fused_df["date"] == "2024-01-02", "portcalls"].iloc[0] == 0
 
 
-def test_interim_fused_parquet_integrity():
-    """Verify that fused_dataset.parquet exists or is generated with valid schema."""
-    fused_path = INTERIM_DATA_DIR / "fused_dataset.parquet"
-    if not fused_path.exists():
-        clean_and_fuse_datasets()
+def test_interim_fused_parquet_integrity(tmp_path):
+    """Verify that fused_dataset.parquet is generated with valid schema and non-negative counts."""
+    raw_ports = tmp_path / "raw_ports.csv"
+    pd.DataFrame({
+        "portid": ["port1", "port1"],
+        "portname": ["Port One", "Port One"],
+        "ISO3": ["IND", "IND"],
+        "date": ["2024-01-01", "2024-01-02"],
+        "portcalls": [10, 20],
+        "import": [100.0, 200.0],
+        "export": [50.0, 100.0]
+    }).to_csv(raw_ports, index=False)
 
+    out_dir = tmp_path / "interim"
+    clean_and_fuse_datasets(raw_ports_path=raw_ports, output_dir=out_dir)
+
+    fused_path = out_dir / "fused_dataset.parquet"
     assert fused_path.exists(), "fused_dataset.parquet does not exist."
     df = pd.read_parquet(fused_path)
     assert len(df) > 0, "fused_dataset.parquet is empty."
